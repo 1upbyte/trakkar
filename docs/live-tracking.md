@@ -20,10 +20,9 @@ is no push per location update or per viewer renewal. The native temporary profi
 requests high accuracy, a five-second interval, and no stationary stop detection.
 The normal profile restores medium accuracy, 600 seconds, and the SDK's normal stop
 detection. Android uses zero distance so SDK 1.0.11 retains the provider interval.
-iOS uses `Int32.max` distance: the SDK's upload filter ORs time and distance, and
-zero distance would accept every fix. This unreachable distance leaves the original
-five/600-second time trigger in control of ordinary iOS uploads. The iOS provider
-still collects unfiltered fixes; this is upload throttling, not a GPS sleep timer.
+iOS uses a 75-meter movement threshold in baseline mode (plus 600 seconds and stop
+detection) so moving phones upload continuously while stationary phones sleep, and
+uses `Int32.max` distance in live mode so only the five-second time trigger fires.
 First fixes and stationary transitions can upload immediately. Neither OS guarantees
 an exact five-second cadence.
 
@@ -299,11 +298,11 @@ Location execution and device state, and must be tested on physical iPhones. It 
 not a guarantee that every push immediately launches continuous tracking.
 [Apple location push documentation](https://developer.apple.com/documentation/corelocation/creating-a-location-push-service-extension)
 
-The sidecar enforces at least 180 seconds between successful iOS kicks (15 seconds
-for Android). Renewing an active session does not need another push. Opening a new
-session immediately after one has ended can therefore be delayed on iOS. This
-conservative coalescing protects Apple's approximately 360-events-per-day quota;
-it does not represent an unlimited-live-tracking guarantee.
+The sidecar enforces at least 30 seconds between successful iOS kicks (15 seconds
+for Android) plus a rolling 300-pushes-per-24-hour cap per iOS device. Renewing an
+active session does not need another push. This keeps repeated app opens responsive
+while protecting Apple's approximately 360-events-per-day quota; it does not
+represent an unlimited-live-tracking guarantee.
 
 ## HTTP contract
 

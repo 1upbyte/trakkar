@@ -253,3 +253,44 @@ test('claims survive restart and migrate an existing registration database',{tim
   assert.equal((await second.call('/v1/devices','POST',{...registration,installationToken:replacementToken})).status,409);
   assert.equal((await second.call('/v1/devices','POST',registration)).status,200);
 });
+
+test('iOS enforces a 30-second cooldown and a 300-push rolling 24-hour budget',async t=> {
+  const {call,pushes,advance}=await fixture(t);
+  await call('/v1/devices','POST',{...registration,platform:'ios',pushToken:'0123456789abcdef'});
+  const view='/v1/views/abcdefghijklmnop';
+  await call(view,'PUT',{deviceIds:[10]});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(pushes.length,1);
+  // Release and reopen before 30s: blocked by cooldown.
+  await call(view,'DELETE');
+  advance(20000);
+  await call(view,'PUT',{deviceIds:[10]});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(pushes.length,1);
+  // After 30s total from first push: allowed.
+  await call(view,'DELETE');
+  advance(10001);
+  await call(view,'PUT',{deviceIds:[10]});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(pushes.length,2);
+  // Send remaining 298 pushes to reach the 300/24h rolling budget.
+  for (let i=2;i<300;i++) {
+    await call(view,'DELETE');
+    advance(30001);
+    await call(view,'PUT',{deviceIds:[10]});
+    await new Promise(resolve=>setImmediate(resolve));
+  }
+  assert.equal(pushes.length,300);
+  // Next push within 24 hours is skipped by daily_budget.
+  await call(view,'DELETE');
+  advance(30001);
+  await call(view,'PUT',{deviceIds:[10]});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(pushes.length,300);
+  // Once the 24-hour window rolls past the earliest push, sending resumes.
+  await call(view,'DELETE');
+  advance(86400000);
+  await call(view,'PUT',{deviceIds:[10]});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(pushes.length,301);
+});

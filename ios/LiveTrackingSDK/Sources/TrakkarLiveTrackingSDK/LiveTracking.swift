@@ -90,10 +90,13 @@ public struct LiveTrackingState: Codable {
 
   func config(live: Bool) -> Config {
     // SDK 1.0.11's iOS provider always requests unfiltered fixes; LocationFilter
-    // uses the original interval and distance, combined with OR. Use a distance
-    // larger than any on Earth so only the time trigger accepts ordinary fixes.
+    // ORs interval and distance, and distanceMeters == 0 accepts every fix.
+    // Baseline uses a 75m movement threshold (plus 600s fallback and stop
+    // detection) so moving phones stay fresh while stationary phones sleep.
+    // Live mode uses an unreachable distance so only the 5-second timer fires.
     return Config(serverUrl: serverUrl, deviceId: deviceId,
-      location: LocationConfig(accuracy: live ? .high : .medium, distanceMeters: Int32.max,
+      location: LocationConfig(accuracy: live ? .high : .medium,
+        distanceMeters: live ? Int32.max : 75,
         intervalSeconds: live ? 5 : 600, angleDegrees: 0, stopDetection: !live,
         stopTimeoutSeconds: 120, stationaryRadiusMeters: 100, heartbeatIntervalSeconds: 0),
       wakeLock: false, buffer: true, preferPlatformProviders: false,
@@ -103,7 +106,7 @@ public struct LiveTrackingState: Codable {
   func fetchExpiry() async -> Double? {
     guard let endpoint, let deviceToken, let base = URL(string: endpoint), base.scheme == "https",
           let url = URL(string: "\(endpoint.trimmingCharacters(in: CharacterSet(charactersIn: "/")))/v1/device-session") else { return nil }
-    var request = URLRequest(url: url, timeoutInterval: 3)
+    var request = URLRequest(url: url, timeoutInterval: 8)
     request.setValue("Bearer \(deviceToken)", forHTTPHeaderField: "Authorization")
     let startedAt = LiveTrackingClock.milliseconds
     do {
@@ -205,18 +208,24 @@ public final class LiveTrackingCoordinator {
         guard let expiry = await state.fetchExpiry() else { return }
         state.expiresAt = expiry
         guard state.expiresAt > LiveTrackingClock.milliseconds else { return }
-        guard #available(iOS 18.0, *) else { return }
-        activity = CLBackgroundActivitySession()
+        if #available(iOS 18.0, *) {
+          activity = CLBackgroundActivitySession()
+        }
         state.temporary = true
         try state.save()
         onProfileChange?(true)
         tracker = try await tracker.updateConfig(newConfig: state.config(live: true))
         // Core Location controls execution. The SDK remains the reporting pipeline.
-        let updates = Task {
-          do { for try await _ in CLLocationUpdate.liveUpdates() { if Task.isCancelled { break } } }
-          catch { }
+        let updates: Task<Void, Never>?
+        if #available(iOS 17.0, *) {
+          updates = Task {
+            do { for try await _ in CLLocationUpdate.liveUpdates() { if Task.isCancelled { break } } }
+            catch { }
+          }
+        } else {
+          updates = nil
         }
-        defer { updates.cancel() }
+        defer { updates?.cancel() }
         while !Task.isCancelled {
           guard let current = LiveTrackingState.load(), current.enabled else { break }
           state = current
@@ -307,38 +316,79 @@ public final class LocationPushReporter {
       CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
         CFNotificationName("com.oneupbyte.trakkar.live.changed" as CFString), nil, nil, true)
       let remaining = confirmed - LiveTrackingClock.milliseconds
-      guard remaining > 0, let location = await Self.location(within: remaining),
-            !Task.isCancelled, confirmed > LiveTrackingClock.milliseconds,
-            let current = LiveTrackingState.load(), current.enabled,
-            current.deviceToken == state.deviceToken, current.endpoint == state.endpoint,
-            current.serverUrl == state.serverUrl, current.deviceId == state.deviceId else { return }
-      await Self.upload(location, state: state)
+      guard remaining > 0 else { return }
+      await Self.reportLocations(state: state, until: confirmed, within: min(remaining, 20_000))
     }
   }
   public func expire() { task?.cancel() }
 
-  private static func location(within milliseconds: Double) async -> CLLocation? {
-    await withTaskGroup(of: CLLocation?.self) { group in
+  private static let maxFixAgeSeconds: Double = 15
+  private static let coarseAccuracyThreshold: Double = 100
+  private static let coarseWaitMilliseconds: Double = 3_000
+  private static let uploadIntervalMilliseconds: Double = 5_000
+
+  private static func stateMatches(_ state: LiveTrackingState) -> Bool {
+    guard let current = LiveTrackingState.load(), current.enabled else { return false }
+    return current.deviceToken == state.deviceToken && current.endpoint == state.endpoint &&
+      current.serverUrl == state.serverUrl && current.deviceId == state.deviceId
+  }
+
+  private static func isFresh(_ location: CLLocation) -> Bool {
+    guard location.horizontalAccuracy >= 0 else { return false }
+    let age = abs(Date().timeIntervalSince1970 - location.timestamp.timeIntervalSince1970)
+    return age <= maxFixAgeSeconds
+  }
+
+  private static func reportLocations(state: LiveTrackingState, until confirmed: Double, within milliseconds: Double) async {
+    await withTaskGroup(of: Void.self) { group in
       group.addTask {
-        try? await Task.sleep(nanoseconds: UInt64(milliseconds * 1_000_000))
-        return nil
+        try? await Task.sleep(nanoseconds: UInt64(max(1, milliseconds)) * 1_000_000)
       }
       group.addTask { @MainActor in
-        // The SDK's one-shot manager enables continuous background updates.
-        // Core Location can deliver a push fix through the extension's session.
+        // Core Location delivers push fixes through the extension's session.
+        // Stay alive within the bounded extension window to filter stale cached
+        // fixes and stream fresh positions even when the main app is suspended.
         if #available(iOS 17.0, *) {
+          let startedAt = LiveTrackingClock.milliseconds
+          var lastUploadAt: Double?
+          var pendingCoarse: CLLocation?
           do {
             for try await update in CLLocationUpdate.liveUpdates() {
-              if let location = update.location, location.horizontalAccuracy >= 0 { return location }
+              if Task.isCancelled || confirmed <= LiveTrackingClock.milliseconds { break }
+              guard let location = update.location, isFresh(location) else { continue }
+              let now = LiveTrackingClock.milliseconds
+              if lastUploadAt == nil && location.horizontalAccuracy > coarseAccuracyThreshold &&
+                 (now - startedAt) < coarseWaitMilliseconds {
+                if pendingCoarse == nil || location.horizontalAccuracy < pendingCoarse!.horizontalAccuracy {
+                  pendingCoarse = location
+                }
+                continue
+              }
+              if let last = lastUploadAt, (now - last) < uploadIntervalMilliseconds {
+                continue
+              }
+              guard !Task.isCancelled, confirmed > LiveTrackingClock.milliseconds,
+                    stateMatches(state) else { return }
+              pendingCoarse = nil
+              lastUploadAt = now
+              await upload(location, state: state)
             }
           } catch {}
-          return nil
+          if lastUploadAt == nil, let fallback = pendingCoarse,
+             !Task.isCancelled, confirmed > LiveTrackingClock.milliseconds,
+             stateMatches(state) {
+            await upload(fallback, state: state)
+          }
+          return
         }
-        return await PushLocationRequest.request()
+        guard let location = await PushLocationRequest.request(),
+              isFresh(location), !Task.isCancelled,
+              confirmed > LiveTrackingClock.milliseconds,
+              stateMatches(state) else { return }
+        await upload(location, state: state)
       }
-      let location = await group.next()
+      _ = await group.next()
       group.cancelAll()
-      return location ?? nil
     }
   }
 
@@ -370,11 +420,20 @@ public final class LocationPushReporter {
     let body = fields.map { key, value in
       "\(key)=\(value.addingPercentEncoding(withAllowedCharacters: allowed) ?? "")"
     }.joined(separator: "&")
-    var request = URLRequest(url: url, timeoutInterval: 3)
+    var request = URLRequest(url: url, timeoutInterval: 8)
     request.httpMethod = "POST"
     request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
     request.httpBody = Data(body.utf8)
-    _ = try? await URLSession.shared.data(for: request)
+    for attempt in 0..<2 {
+      if Task.isCancelled { return }
+      if let (_, response) = try? await URLSession.shared.data(for: request),
+         let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status) {
+        return
+      }
+      if attempt == 0 {
+        try? await Task.sleep(nanoseconds: 500_000_000)
+      }
+    }
   }
 }
 

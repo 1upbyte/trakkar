@@ -78,7 +78,7 @@ void main() {
   });
 
   test(
-    'iOS setup disables the SDK distance trigger to throttle uploads by time',
+    'iOS setup uses a 75m movement threshold with 600s fallback and stop detection',
     () async {
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
@@ -104,7 +104,7 @@ void main() {
         final config = Map<String, dynamic>.from(call.arguments as Map);
         final location = Map<String, dynamic>.from(config['location'] as Map);
         expect(location['accuracy'], 'MEDIUM');
-        expect(location['distanceMeters'], 0x7fffffff);
+        expect(location['distanceMeters'], 75);
         expect(location['intervalSeconds'], 600);
         expect(location['stopDetection'], isTrue);
         expect(location['stopTimeoutSeconds'], 120);

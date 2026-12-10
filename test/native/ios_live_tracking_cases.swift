@@ -150,6 +150,66 @@ struct NativeRegressions {
             throw Failure.message("extension uploaded an invalid position or used the old configuration")
           }
         }
+      case "extension-filters-stale":
+        current.endpoint = "https://sidecar.test"
+        try current.save()
+        NativeTestRuntime.pushFixes = [
+          (0, CLLocation(latitude: 10.0, timestamp: Date(NativeTestRuntime.wallTime - 60), horizontalAccuracy: 15.0)),
+          (0, CLLocation(latitude: 41.0, timestamp: Date(NativeTestRuntime.wallTime), horizontalAccuracy: 15.0)),
+        ]
+        let staleReporter = LocationPushReporter()
+        await withCheckedContinuation { continuation in
+          staleReporter.receive(payload: ["type": "live_tracking"]) { continuation.resume() }
+        }
+        guard NativeTestRuntime.uploads.count == 1,
+              let staleBody = NativeTestRuntime.uploads.first?.httpBody,
+              String(decoding: staleBody, as: UTF8.self).contains("lat=41.0") else {
+          throw Failure.message("extension uploaded a stale cached fix instead of the fresh fix")
+        }
+      case "extension-waits-for-accurate":
+        current.endpoint = "https://sidecar.test"
+        try current.save()
+        NativeTestRuntime.pushFixes = [
+          (0, CLLocation(latitude: 10.0, timestamp: Date(NativeTestRuntime.wallTime), horizontalAccuracy: 250.0)),
+          (1, CLLocation(latitude: 42.0, timestamp: Date(NativeTestRuntime.wallTime + 1), horizontalAccuracy: 15.0)),
+        ]
+        let accurateReporter = LocationPushReporter()
+        await withCheckedContinuation { continuation in
+          accurateReporter.receive(payload: ["type": "live_tracking"]) { continuation.resume() }
+        }
+        guard NativeTestRuntime.uploads.count == 1,
+              let accurateBody = NativeTestRuntime.uploads.first?.httpBody,
+              String(decoding: accurateBody, as: UTF8.self).contains("lat=42.0") else {
+          throw Failure.message("extension did not prefer the accurate fix over the initial coarse fix")
+        }
+      case "extension-streams-multiple":
+        current.endpoint = "https://sidecar.test"
+        try current.save()
+        NativeTestRuntime.pushFixes = [
+          (0, CLLocation(latitude: 40.0, timestamp: Date(NativeTestRuntime.wallTime), horizontalAccuracy: 15.0)),
+          (2, CLLocation(latitude: 40.1, timestamp: Date(NativeTestRuntime.wallTime + 2), horizontalAccuracy: 15.0)),
+          (4, CLLocation(latitude: 40.2, timestamp: Date(NativeTestRuntime.wallTime + 6), horizontalAccuracy: 15.0)),
+        ]
+        let streamReporter = LocationPushReporter()
+        await withCheckedContinuation { continuation in
+          streamReporter.receive(payload: ["type": "live_tracking"]) { continuation.resume() }
+        }
+        let bodies = NativeTestRuntime.uploads.compactMap { $0.httpBody.map { String(decoding: $0, as: UTF8.self) } }
+        guard bodies.count == 2, bodies[0].contains("lat=40.0"), bodies[1].contains("lat=40.2") else {
+          throw Failure.message("extension did not stream throttled fresh fixes (got \(bodies.count))")
+        }
+      case "extension-retries-upload":
+        current.endpoint = "https://sidecar.test"
+        try current.save()
+        NativeTestRuntime.pushFix = CLLocation()
+        NativeTestRuntime.uploadFailuresRemaining = 1
+        let retryReporter = LocationPushReporter()
+        await withCheckedContinuation { continuation in
+          retryReporter.receive(payload: ["type": "live_tracking"]) { continuation.resume() }
+        }
+        guard NativeTestRuntime.uploads.count == 2 else {
+          throw Failure.message("extension did not retry a transient upload failure")
+        }
       case "offline-restart":
         current.endpoint = "https://sidecar.test"
         current.temporary = true

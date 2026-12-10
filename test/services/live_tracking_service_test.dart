@@ -262,4 +262,36 @@ void main() {
       service.dispose();
     },
   );
+
+  testWidgets('stalled pushToken times out without blocking view renewals', (
+    tester,
+  ) async {
+    final requests = <http.Request>[];
+    final stalled = Completer<String?>();
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) {
+      if (call.method == 'pushToken') return stalled.future;
+      return Future<Object?>.value(null);
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    final service = LiveTrackingService(
+      sessionCookie: 'JSESSIONID=test',
+      uniqueId: 'local-phone',
+      endpoint: 'https://live.test',
+      client: MockClient((request) async {
+        requests.add(request);
+        return http.Response('{}', 200);
+      }),
+    );
+    addTearDown(service.dispose);
+
+    service.setDevices([12]);
+    service.setVisible(true);
+    await tester.pump(const Duration(seconds: 11));
+    expect(requests.where((r) => r.method == 'PUT').length, 1);
+    service.setVisible(false);
+    await tester.pump();
+  });
 }

@@ -15,6 +15,9 @@ export function createSidecar({managerUrl,database = ':memory:',push = new PushS
     pushToken TEXT NOT NULL, accessHash TEXT UNIQUE NOT NULL, lastPush INTEGER NOT NULL DEFAULT 0)`);
   db.exec(`CREATE TABLE IF NOT EXISTS device_claims (
     deviceId INTEGER PRIMARY KEY, userId INTEGER NOT NULL, installationHash TEXT NOT NULL)`);
+  db.exec(`CREATE TABLE IF NOT EXISTS ios_push_history (
+    deviceId INTEGER NOT NULL, sentAt INTEGER NOT NULL)`);
+  db.exec(`CREATE INDEX IF NOT EXISTS ios_push_history_device_sent ON ios_push_history(deviceId, sentAt)`);
   const leases = new Leases({now});
   const inFlight = new Set();
   const activeKicks = new Map();
@@ -67,6 +70,7 @@ export function createSidecar({managerUrl,database = ':memory:',push = new PushS
     if (replace || !previous || previous.installationHash!==nextHash) {
       // A confirmed transfer revokes the old phone before the new push token is available.
       db.prepare('DELETE FROM registrations WHERE deviceId=?').run(deviceId);
+      db.prepare('DELETE FROM ios_push_history WHERE deviceId=?').run(deviceId);
       activeKicks.delete(deviceId);
     }
   }
@@ -81,10 +85,19 @@ export function createSidecar({managerUrl,database = ':memory:',push = new PushS
       diagnostic('push_skipped', {deviceId, reason: 'active_session'});
       return;
     }
-    const interval=device.platform==='ios' ? 180000 : 15000;
+    const interval=device.platform==='ios' ? 30000 : 15000;
     if (device.lastPush && now()-device.lastPush<interval) {
       diagnostic('push_skipped', {deviceId, reason: 'cooldown'});
       return;
+    }
+    if (device.platform==='ios') {
+      const cutoff=now()-86400000;
+      db.prepare('DELETE FROM ios_push_history WHERE deviceId=? AND sentAt<=?').run(deviceId,cutoff);
+      const {count}=db.prepare('SELECT COUNT(*) AS count FROM ios_push_history WHERE deviceId=?').get(deviceId);
+      if (count>=300) {
+        diagnostic('push_skipped', {deviceId, reason: 'daily_budget'});
+        return;
+      }
     }
     if (until<=now()) return;
     inFlight.add(deviceId);
@@ -94,7 +107,12 @@ export function createSidecar({managerUrl,database = ':memory:',push = new PushS
       diagnostic('push_accepted', {deviceId, platform: device.platform});
       const updated=db.prepare('UPDATE registrations SET lastPush=? WHERE deviceId=? AND accessHash=?')
         .run(now(),deviceId,device.accessHash);
-      if (updated.changes) activeKicks.set(deviceId,leases.until(deviceId));
+      if (updated.changes) {
+        if (device.platform==='ios') {
+          db.prepare('INSERT INTO ios_push_history(deviceId,sentAt) VALUES(?,?)').run(deviceId,now());
+        }
+        activeKicks.set(deviceId,leases.until(deviceId));
+      }
     } catch (error) {
       // Only a safe error category; never print session cookies or push tokens.
       diagnostic('push_failed', {deviceId, platform: device.platform,
@@ -154,6 +172,7 @@ export function createSidecar({managerUrl,database = ':memory:',push = new PushS
         const owner=db.prepare('SELECT * FROM device_claims WHERE deviceId=?').get(input.deviceId);
         if (!owner || owner.installationHash!==installationHash(input)) throw fail(403);
         db.prepare('DELETE FROM registrations WHERE deviceId=?').run(input.deviceId);
+        db.prepare('DELETE FROM ios_push_history WHERE deviceId=?').run(input.deviceId);
         activeKicks.delete(input.deviceId);
         response.end('{}');return;
       }

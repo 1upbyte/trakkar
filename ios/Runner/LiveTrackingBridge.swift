@@ -32,9 +32,22 @@ final class LiveTrackingBridge: NSObject, @preconcurrency FlutterPlugin {
           result(nil)
         case "pushToken":
           guard manager.authorizationStatus == .authorizedAlways else { result(nil); return }
+          var finished = false
+          let complete: (Any?) -> Void = { value in
+            guard !finished else { return }
+            finished = true
+            result(value)
+          }
+          let timeout = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 10_000_000_000)
+            complete(FlutterError(code: "location_push_timeout", message: "Location push registration timed out", details: nil))
+          }
           manager.startMonitoringLocationPushes { data, error in
-            if let data { result(data.map { String(format: "%02x", $0) }.joined()) }
-            else { result(FlutterError(code: "location_push", message: "Location push registration unavailable", details: nil)) }
+            Task { @MainActor in
+              timeout.cancel()
+              if let data { complete(data.map { String(format: "%02x", $0) }.joined()) }
+              else { complete(FlutterError(code: "location_push", message: "Location push registration unavailable", details: nil)) }
+            }
           }
         case "clear":
           manager.stopMonitoringLocationPushes()

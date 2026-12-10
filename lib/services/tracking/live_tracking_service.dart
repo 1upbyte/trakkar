@@ -113,7 +113,9 @@ class LiveTrackingService {
   Future<void> _register() async {
     if (!enabled || _disposed || _resetting) return;
     try {
-      final token = await channel.invokeMethod<String>('pushToken');
+      final token = await channel
+          .invokeMethod<String>('pushToken')
+          .timeout(const Duration(seconds: 10));
       if (token == null || token.isEmpty || token == _registeredPushToken) {
         return;
       }

@@ -83,10 +83,10 @@ class TrackerService {
       deviceId: deviceId,
       location: const LocationConfig(
         accuracy: Accuracy.medium,
-        // iOS providers ignore the SDK's effective interval. Its upload filter
-        // uses the original config and ORs time with distance, so zero accepts
-        // every fix. An unreachable distance leaves only the time trigger.
-        distanceMeters: 0x7fffffff,
+        // iOS providers ignore the SDK's effective interval and OR time with
+        // distance (zero accepts every fix). A 75m movement threshold keeps
+        // moving phones fresh while stop detection sleeps stationary phones.
+        distanceMeters: 75,
         intervalSeconds: 600,
         stopDetection: true,
         stopTimeoutSeconds: 120,

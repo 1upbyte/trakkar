@@ -95,6 +95,18 @@ class IOSLiveTrackingTests(unittest.TestCase):
     def test_suspension_counts_toward_lease_lifetime(self):
         self.run_case("clock-suspended")
 
+    def test_extension_filters_stale_cached_fixes(self):
+        self.run_case("extension-filters-stale")
+
+    def test_extension_prefers_accurate_fix_over_coarse(self):
+        self.run_case("extension-waits-for-accurate")
+
+    def test_extension_streams_multiple_throttled_fixes(self):
+        self.run_case("extension-streams-multiple")
+
+    def test_extension_retries_transient_upload_failure(self):
+        self.run_case("extension-retries-upload")
+
 
 if __name__ == "__main__":
     unittest.main()

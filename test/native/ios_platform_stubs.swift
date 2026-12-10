@@ -34,13 +34,24 @@ final class CLLocationManager {
   func requestLocation() {}
 }
 struct CLLocation {
-  let coordinate = (latitude: 40.0, longitude: -74.0)
-  let timestamp = Date()
-  let horizontalAccuracy = 20.0
+  let coordinate: (latitude: Double, longitude: Double)
+  let timestamp: Date
+  let horizontalAccuracy: Double
   let verticalAccuracy = 10.0
   let altitude = 5.0
   let speed = 2.0
   let course = 90.0
+
+  init(
+    latitude: Double = 40.0,
+    longitude: Double = -74.0,
+    timestamp: Date = Date(),
+    horizontalAccuracy: Double = 20.0
+  ) {
+    self.coordinate = (latitude: latitude, longitude: longitude)
+    self.timestamp = timestamp
+    self.horizontalAccuracy = horizontalAccuracy
+  }
 }
 final class UIDevice {
   static let current = UIDevice()
@@ -57,9 +68,25 @@ final class CLBackgroundActivitySession {}
 struct CLLocationUpdate {
   let location: CLLocation?
   static func liveUpdates() -> AsyncThrowingStream<Self, Error> {
-    AsyncThrowingStream { continuation in
-      NativeTestRuntime.beforeFix?()
-      if let fix = NativeTestRuntime.pushFix { continuation.yield(Self(location: fix)) }
+    NativeTestRuntime.beforeFix?()
+    if !NativeTestRuntime.pushFixes.isEmpty {
+      var index = 0
+      let fixes = NativeTestRuntime.pushFixes
+      return AsyncThrowingStream {
+        guard index < fixes.count else { return nil }
+        let entry = fixes[index]
+        if index > 0 {
+          NativeTestRuntime.uptime += entry.advanceSeconds
+          NativeTestRuntime.wallTime += entry.advanceSeconds
+        }
+        index += 1
+        return Self(location: entry.location)
+      }
+    }
+    return AsyncThrowingStream { continuation in
+      if let fix = NativeTestRuntime.pushFix {
+        continuation.yield(Self(location: fix))
+      }
       continuation.finish()
     }
   }
@@ -90,7 +117,9 @@ enum TrackerKt {
 }
 
 struct Date {
-  var timeIntervalSince1970: Double { NativeTestRuntime.wallTime }
+  let fixedTime: Double?
+  init(_ fixedTime: Double? = nil) { self.fixedTime = fixedTime }
+  var timeIntervalSince1970: Double { fixedTime ?? NativeTestRuntime.wallTime }
 }
 enum NativeTestRuntime {
   static var directory: URL { URL(fileURLWithPath: CommandLine.arguments[2]) }
@@ -103,6 +132,8 @@ enum NativeTestRuntime {
   }
   static var uploads: [URLRequest] = []
   static var pushFix: CLLocation?
+  static var pushFixes: [(advanceSeconds: Double, location: CLLocation)] = []
+  static var uploadFailuresRemaining = 0
   static var beforeFix: (() -> Void)?
   static var profiles: [Config] = []
   static var beforeReply: (() async throws -> Void)?
@@ -147,6 +178,11 @@ final class URLSession {
   func data(for request: URLRequest) async throws -> (Data, URLResponse) {
     if request.httpMethod == "POST" {
       NativeTestRuntime.uploads.append(request)
+      if NativeTestRuntime.uploadFailuresRemaining > 0 {
+        NativeTestRuntime.uploadFailuresRemaining -= 1
+        return (Data(), HTTPURLResponse(url: request.url!, statusCode: 503,
+                                        httpVersion: nil, headerFields: nil)!)
+      }
       return (Data(), HTTPURLResponse(url: request.url!, statusCode: 200,
                                       httpVersion: nil, headerFields: nil)!)
     }
