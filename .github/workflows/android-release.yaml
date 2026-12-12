@@ -29,18 +29,25 @@ jobs:
           persist-credentials: false
 
       - uses: actions/setup-java@v5
+        id: java
         with:
           distribution: temurin
           java-version: "17"
+          cache: gradle
+          # Refresh native task outputs when Android sources or Flutter plugins change.
+          cache-dependency-path: |
+            android/**/*.gradle.kts
+            android/gradle.properties
+            android/gradle/wrapper/gradle-wrapper.properties
+            android/app/src/main/**
+            android/app/google-services.json
+            pubspec.lock
 
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: "3.47.7"
           channel: stable
           cache: true
-
-      - name: Resolve Flutter dependencies
-        run: flutter pub get
 
       - name: Configure Android release signing
         env:
@@ -63,7 +70,16 @@ jobs:
       - name: Build release APK
         env:
           RELEASE_NAME: ${{ inputs.release_name }}
-        run: flutter build apk --release --dart-define="TRAKKAR_RELEASE_NAME=$RELEASE_NAME"
+          ORG_GRADLE_PROJECT_trakkarApkOnly: "true"
+          GRADLE_CACHE_HIT: ${{ steps.java.outputs.cache-hit }}
+        shell: bash
+        run: |
+          SECONDS=0
+          flutter build apk --release --dart-define="TRAKKAR_RELEASE_NAME=$RELEASE_NAME"
+          cache_status=miss
+          if [[ "$GRADLE_CACHE_HIT" == true ]]; then cache_status=hit; fi
+          printf 'APK build took %dm %02ds (Gradle cache %s).\n' \
+            "$((SECONDS / 60))" "$((SECONDS % 60))" "$cache_status" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Create release tag
         id: release
