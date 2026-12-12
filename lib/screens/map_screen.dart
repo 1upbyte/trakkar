@@ -48,8 +48,82 @@ class MapScreen extends StatefulWidget {
   State<MapScreen> createState() => _MapScreenState();
 }
 
-class _MapScreenState extends State<MapScreen>
-    with SingleTickerProviderStateMixin {
+class _MapScreenState extends State<MapScreen> with TickerProviderStateMixin {
+  final _points = <int, LatLng>{};
+  final _lastFix = <int, TraccarPosition>{};
+  final _motion = <int, AnimationController>{};
+  final _markerFrame = ValueNotifier(0);
+  int? _following;
+
+  void _followPoint() {
+    final point = _points[_following];
+    if (!mounted ||
+        point == null ||
+        !widget.visible ||
+        _cameraAnimation.isAnimating) {
+      return;
+    }
+    _mapController.move(point, _mapController.camera.zoom);
+  }
+
+  void _syncPeople(AppState state, bool animate) {
+    for (final id in _points.keys.toList()) {
+      if (state.positions.containsKey(id)) continue;
+      _motion.remove(id)?.dispose();
+      _points.remove(id);
+      _lastFix.remove(id);
+      if (_following == id) _following = null;
+    }
+    for (final entry in state.positions.entries) {
+      final id = entry.key;
+      final fix = entry.value;
+      final previous = _lastFix[id];
+      _lastFix[id] = fix;
+      final target = LatLng(fix.latitude, fix.longitude);
+      final start = _points[id];
+      if (animate &&
+          previous?.latitude == fix.latitude &&
+          previous?.longitude == fix.longitude) {
+        continue;
+      }
+      _motion.remove(id)?.dispose();
+      final interval = previous?.fixTime == null
+          ? null
+          : fix.fixTime?.difference(previous!.fixTime!);
+      if (!animate ||
+          start == null ||
+          !state.isDriving(fix) ||
+          (interval != null && interval > TraccarPosition.freshnessWindow)) {
+        _points[id] = target;
+        if (_following == id && start != target) {
+          WidgetsBinding.instance.addPostFrameCallback((_) => _followPoint());
+        }
+        continue;
+      }
+      // Retarget from the visible marker when another fix arrives mid-flight.
+      final controller = AnimationController(
+        vsync: this,
+        duration: Duration(
+          milliseconds: (interval?.inMilliseconds ?? 1000).clamp(250, 5000),
+        ),
+      );
+      _motion[id] = controller;
+      final delta = (target.longitude - start.longitude + 180) % 360 - 180;
+      controller.addListener(() {
+        final t = controller.value;
+        _points[id] = t == 1
+            ? target
+            : LatLng(
+                start.latitude + (target.latitude - start.latitude) * t,
+                (start.longitude + delta * t + 180) % 360 - 180,
+              );
+        if (_following == id) _followPoint();
+        _markerFrame.value++;
+      });
+      controller.forward();
+    }
+  }
+
   final _mapController = MapController();
   final _personSheetScaffoldKey = GlobalKey<ScaffoldState>();
   late final AnimationController _cameraAnimation = AnimationController(
@@ -89,7 +163,12 @@ class _MapScreenState extends State<MapScreen>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final darkMap = context.watch<AppState>().darkMap;
+    final state = context.watch<AppState>();
+    _syncPeople(
+      state,
+      widget.visible && !MediaQuery.disableAnimationsOf(context),
+    );
+    final darkMap = state.darkMap;
     if (_requestedDarkMap != darkMap) {
       _requestedDarkMap = darkMap;
       unawaited(_loadBaseMap());
@@ -107,6 +186,8 @@ class _MapScreenState extends State<MapScreen>
       _buildingRefresh?.cancel();
       _buildingSession++;
       _buildingBusy = false;
+      _following = null;
+      _syncPeople(context.read<AppState>(), false);
       _cameraAnimation.stop();
       // Closing the scaffold's sheet updates its animation and local history.
       // didUpdateWidget runs during build, so finish the tab change first.
@@ -154,6 +235,10 @@ class _MapScreenState extends State<MapScreen>
     _personSheetController?.close();
     _buildingRefresh?.cancel();
     _buildingHits.dispose();
+    for (final controller in _motion.values) {
+      controller.dispose();
+    }
+    _markerFrame.dispose();
     _cameraAnimation.dispose();
     _mapController.dispose();
     _baseMapStyle?.dispose();
@@ -173,12 +258,17 @@ class _MapScreenState extends State<MapScreen>
         ? 0.0
         : (rotation - camera.rotation + 180) % 360 - 180;
     final start = camera.projectAtZoom(camera.center, 0);
-    // Choose the nearest world copy when crossing the date line.
-    final longitude =
-        camera.center.longitude +
-        ((target.longitude - camera.center.longitude + 180) % 360 - 180);
-    final end = camera.projectAtZoom(LatLng(target.latitude, longitude), 0);
     _cameraTick = () {
+      // Keep the destination current while zooming in on a moving driver.
+      final destination = _points[_following] ?? target;
+      // Choose the nearest world copy when crossing the date line.
+      final longitude =
+          camera.center.longitude +
+          ((destination.longitude - camera.center.longitude + 180) % 360 - 180);
+      final end = camera.projectAtZoom(
+        LatLng(destination.latitude, longitude),
+        0,
+      );
       final t = Curves.easeInOutCubic.transform(_cameraAnimation.value);
       final point = camera.unprojectAtZoom(Offset.lerp(start, end, t)!, 0);
       if (rotation != null) {
@@ -220,6 +310,7 @@ class _MapScreenState extends State<MapScreen>
   }
 
   void _fitPositions(AppState state, {bool focusOnGroup = false}) {
+    _following = null;
     final positions = state.positions.values
         .map((position) => LatLng(position.latitude, position.longitude))
         .toList(growable: false);
@@ -307,6 +398,7 @@ class _MapScreenState extends State<MapScreen>
   }
 
   void _startDrawingPlace({bool auto = false}) {
+    _following = null;
     _personSheetController?.close();
     setState(() {
       _buildingRefresh?.cancel();
@@ -568,6 +660,7 @@ class _MapScreenState extends State<MapScreen>
     unawaited(
       controller.closed.whenComplete(() {
         if (identical(_personSheetController, controller)) {
+          _following = null;
           if (mounted) setState(() => _personSheetController = null);
         }
       }),
@@ -579,7 +672,8 @@ class _MapScreenState extends State<MapScreen>
     TraccarPosition position,
     AppState state,
   ) {
-    final point = LatLng(position.latitude, position.longitude);
+    _following = device.id;
+    final point = _points[device.id]!;
     _animateCamera(point, math.max(_zoom, _personFocusZoom));
     _showPersonSheet(device, position, state);
   }
@@ -673,7 +767,11 @@ class _MapScreenState extends State<MapScreen>
                   }
                 },
                 onTap: (_, point) => _handleMapTap(point),
-                onPositionChanged: (camera, _) {
+                onPositionChanged: (camera, gesture) {
+                  if (gesture) {
+                    _following = null;
+                    _cameraAnimation.stop();
+                  }
                   final wasSatelliteZoom = _satelliteAt(state, _zoom);
                   final isSatelliteZoom = _satelliteAt(state, camera.zoom);
                   final zoomChanged = _zoom != camera.zoom;
@@ -817,67 +915,70 @@ class _MapScreenState extends State<MapScreen>
                       )
                       .toList(growable: false),
                 ),
-                MarkerClusterLayerWidget(
-                  options: MarkerClusterLayerOptions(
-                    rotate: true,
-                    maxClusterRadius: 60,
-                    maxZoom: _maxMapZoom,
-                    disableClusteringAtZoom: 22,
-                    zoomToBoundsOnClick: false,
-                    spiderfyCluster: true,
-                    spiderfyCircleRadius: 72,
-                    showPolygon: false,
-                    markerChildBehavior: true,
-                    size: const Size(72, 54),
-                    markers: state.positions.entries
-                        .map((entry) {
-                          final device = devicesById[entry.key];
-                          final position = entry.value;
-                          return Marker(
-                            key: ValueKey(entry.key),
-                            point: LatLng(
-                              position.latitude,
-                              position.longitude,
-                            ),
-                            width: 126,
-                            height: 64,
-                            child: Semantics(
-                              identifier: 'person-marker-${entry.key}',
-                              button: true,
-                              child: GestureDetector(
-                                behavior: HitTestBehavior.opaque,
-                                onTap: device == null
-                                    ? null
-                                    : () =>
-                                          _focusPerson(device, position, state),
-                                child: _AvatarMarker(
-                                  name: device?.name ?? 'Unknown',
-                                  driving: state.isDriving(position),
-                                  position: position,
-                                  imageBytes: device == null
+                ListenableBuilder(
+                  listenable: _markerFrame,
+                  builder: (context, _) => MarkerClusterLayerWidget(
+                    options: MarkerClusterLayerOptions(
+                      rotate: true,
+                      maxClusterRadius: 60,
+                      maxZoom: _maxMapZoom,
+                      disableClusteringAtZoom: 22,
+                      zoomToBoundsOnClick: false,
+                      spiderfyCluster: true,
+                      spiderfyCircleRadius: 72,
+                      showPolygon: false,
+                      markerChildBehavior: true,
+                      size: const Size(72, 54),
+                      markers: state.positions.entries
+                          .map((entry) {
+                            final device = devicesById[entry.key];
+                            final position = entry.value;
+                            return Marker(
+                              key: ValueKey(entry.key),
+                              point: _points[entry.key]!,
+                              width: 126,
+                              height: 64,
+                              child: Semantics(
+                                identifier: 'person-marker-${entry.key}',
+                                button: true,
+                                child: GestureDetector(
+                                  behavior: HitTestBehavior.opaque,
+                                  onTap: device == null
                                       ? null
-                                      : state.deviceImages[device.id],
+                                      : () => _focusPerson(
+                                          device,
+                                          position,
+                                          state,
+                                        ),
+                                  child: _AvatarMarker(
+                                    name: device?.name ?? 'Unknown',
+                                    driving: state.isDriving(position),
+                                    position: position,
+                                    imageBytes: device == null
+                                        ? null
+                                        : state.deviceImages[device.id],
+                                  ),
                                 ),
                               ),
+                            );
+                          })
+                          .toList(growable: false),
+                      builder: (context, markers) {
+                        final people = <_ClusterPerson>[];
+                        for (final marker in markers) {
+                          final key = marker.key;
+                          if (key is! ValueKey<int>) continue;
+                          final device = devicesById[key.value];
+                          people.add(
+                            _ClusterPerson(
+                              name: device?.name ?? 'Unknown',
+                              imageBytes: state.deviceImages[key.value],
                             ),
                           );
-                        })
-                        .toList(growable: false),
-                    builder: (context, markers) {
-                      final people = <_ClusterPerson>[];
-                      for (final marker in markers) {
-                        final key = marker.key;
-                        if (key is! ValueKey<int>) continue;
-                        final device = devicesById[key.value];
-                        people.add(
-                          _ClusterPerson(
-                            name: device?.name ?? 'Unknown',
-                            imageBytes: state.deviceImages[key.value],
-                          ),
-                        );
-                      }
-                      return _ClusterMarker(people: people);
-                    },
+                        }
+                        return _ClusterMarker(people: people);
+                      },
+                    ),
                   ),
                 ),
                 if (!showAppleSatellite)
