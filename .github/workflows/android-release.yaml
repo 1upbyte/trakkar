@@ -13,10 +13,10 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: android-release
+  group: android-release-benchmark
   cancel-in-progress: false
 
 jobs:
@@ -49,24 +49,6 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Configure Android release signing
-        env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        shell: bash
-        run: |
-          : "${ANDROID_KEYSTORE_BASE64:?Set the ANDROID_KEYSTORE_BASE64 Actions secret}"
-          : "${ANDROID_KEYSTORE_PASSWORD:?Set the ANDROID_KEYSTORE_PASSWORD Actions secret}"
-          : "${ANDROID_KEY_ALIAS:?Set the ANDROID_KEY_ALIAS Actions secret}"
-          : "${ANDROID_KEY_PASSWORD:?Set the ANDROID_KEY_PASSWORD Actions secret}"
-          umask 077
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/trakkar-upload-key.jks
-          printf 'storeFile=trakkar-upload-key.jks\nstorePassword=%s\nkeyPassword=%s\nkeyAlias=%s\n' \
-            "$ANDROID_KEYSTORE_PASSWORD" "$ANDROID_KEY_PASSWORD" "$ANDROID_KEY_ALIAS" \
-            > android/key.properties
-
       - name: Build release APK
         env:
           RELEASE_NAME: ${{ inputs.release_name }}
@@ -80,27 +62,3 @@ jobs:
           if [[ "$GRADLE_CACHE_HIT" == true ]]; then cache_status=hit; fi
           printf 'APK build took %dm %02ds (Gradle cache %s).\n' \
             "$((SECONDS / 60))" "$((SECONDS % 60))" "$cache_status" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Create release tag
-        id: release
-        shell: bash
-        run: |
-          version="$(awk '/^version: / { print $2; exit }' pubspec.yaml)"
-          if [[ -z "$version" ]]; then
-            echo "Could not read the app version from pubspec.yaml" >&2
-            exit 1
-          fi
-          echo "tag=v${version}-run-${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
-
-      - name: Publish GitHub release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_NAME: ${{ inputs.release_name }}
-          RELEASE_DESCRIPTION: ${{ inputs.description }}
-          RELEASE_TAG: ${{ steps.release.outputs.tag }}
-        run: >-
-          gh release create "$RELEASE_TAG"
-          build/app/outputs/flutter-apk/app-release.apk
-          --target "$GITHUB_SHA"
-          --title "$RELEASE_NAME"
-          --notes "$RELEASE_DESCRIPTION"
