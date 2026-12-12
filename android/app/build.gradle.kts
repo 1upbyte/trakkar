@@ -58,6 +58,11 @@ extensions.configure<ApplicationExtension> {
 
     buildTypes {
         release {
+            // GitHub publishes only the APK. Keep the separate native symbols archive for other builds.
+            if (providers.gradleProperty("trakkarApkOnly").orNull == "true") {
+                ndk.debugSymbolLevel = "NONE"
+            }
+
             signingConfig = if (keystorePropertiesFile.exists()) {
                 signingConfigs.getByName("release")
             } else {
