@@ -12,7 +12,9 @@ import '../widgets/location_freshness_dot.dart';
 import '../widgets/platform_controls.dart';
 
 class PeopleScreen extends StatefulWidget {
-  const PeopleScreen({super.key});
+  const PeopleScreen({this.onShowOnMap, super.key});
+
+  final ValueChanged<int>? onShowOnMap;
 
   @override
   State<PeopleScreen> createState() => _PeopleScreenState();
@@ -42,6 +44,9 @@ class _PeopleScreenState extends State<PeopleScreen> {
         : state.friendlyPlaceFor(position);
     return _PersonTile(
       device: device,
+      onTap: position == null || widget.onShowOnMap == null
+          ? null
+          : () => widget.onShowOnMap!(device.id),
       position: position,
       imageBytes: state.deviceImages[device.id],
       friendlyPlace: friendlyPlace,
@@ -119,6 +124,7 @@ class _PeopleScreenState extends State<PeopleScreen> {
 class _PersonTile extends StatelessWidget {
   const _PersonTile({
     required this.device,
+    required this.onTap,
     required this.position,
     required this.imageBytes,
     required this.friendlyPlace,
@@ -126,6 +132,7 @@ class _PersonTile extends StatelessWidget {
   });
 
   final TraccarDevice device;
+  final VoidCallback? onTap;
   final TraccarPosition? position;
   final Uint8List? imageBytes;
   final String? friendlyPlace;
@@ -136,6 +143,7 @@ class _PersonTile extends StatelessWidget {
     final image = imageBytes;
     final battery = context.read<AppState>().batteryFor(position, device);
     return ListTile(
+      onTap: onTap,
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       leading: Stack(
         clipBehavior: Clip.none,
@@ -152,7 +160,12 @@ class _PersonTile extends StatelessWidget {
                 : null,
           ),
           if (battery.low)
-            Positioned(left: -12, top: -9, child: LowBatteryBadge(battery)),
+            Positioned(
+              left: -7,
+              top: -5,
+              height: 17,
+              child: FittedBox(child: LowBatteryBadge(battery)),
+            ),
           Positioned(
             right: -1,
             bottom: -1,

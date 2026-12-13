@@ -33,6 +33,7 @@ const _personFocusZoom = 18.0;
 class MapScreen extends StatefulWidget {
   const MapScreen({
     required this.visible,
+    this.focusDeviceId,
     this.bottomNavigationInset = 0,
     this.placeCreationRequest = 0,
     this.autoPlace = false,
@@ -40,6 +41,7 @@ class MapScreen extends StatefulWidget {
   });
 
   final bool visible;
+  final int? focusDeviceId;
   final double bottomNavigationInset;
   final int placeCreationRequest;
   final bool autoPlace;
@@ -179,6 +181,19 @@ class _MapScreenState extends State<MapScreen> with TickerProviderStateMixin {
   @override
   void didUpdateWidget(covariant MapScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final id = widget.focusDeviceId;
+    if (id != null && id != oldWidget.focusDeviceId) {
+      // Wait for the map tab and its sheet scaffold to be visible.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !widget.visible || widget.focusDeviceId != id) return;
+        final state = context.read<AppState>();
+        final device = state.devices.where((item) => item.id == id).firstOrNull;
+        final position = state.positions[id];
+        if (device != null && position != null) {
+          _focusPerson(device, position, state);
+        }
+      });
+    }
     if (widget.placeCreationRequest != oldWidget.placeCreationRequest) {
       _startDrawingPlace(auto: widget.autoPlace);
     }

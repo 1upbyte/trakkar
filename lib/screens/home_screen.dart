@@ -18,6 +18,7 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   int _index = 0;
+  int? _focusDeviceId;
   int _placeCreationRequest = 0;
   bool _autoPlace = false;
   AppState? _appState;
@@ -50,9 +51,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
-  void _selectDestination(int value) {
+  void _selectDestination(int value, {int? focusDeviceId}) {
     if (_index == value) return;
-    setState(() => _index = value);
+    setState(() {
+      _index = value;
+      _focusDeviceId = focusDeviceId;
+    });
   }
 
   @override
@@ -79,6 +83,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               children: [
                 MapScreen(
                   visible: _index == 0,
+                  focusDeviceId: _focusDeviceId,
                   // Measure outside the scaffold: its body removes the system
                   // bottom padding, and keyboard transitions change padding.
                   bottomNavigationInset: isIOS(context)
@@ -87,7 +92,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   placeCreationRequest: _placeCreationRequest,
                   autoPlace: _autoPlace,
                 ),
-                const PeopleScreen(),
+                PeopleScreen(
+                  onShowOnMap: (id) => _selectDestination(0, focusDeviceId: id),
+                ),
                 PlacesScreen(
                   onAdd: (auto) {
                     setState(() {

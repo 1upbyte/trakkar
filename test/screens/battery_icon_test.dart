@@ -41,6 +41,58 @@ void main() {
     }
   });
 
+  testWidgets('fill rounds to tenths while the label stays exact', (
+    tester,
+  ) async {
+    for (final (level, fraction) in [
+      (null, 0.0),
+      (0, 0.0),
+      (4, 0.0),
+      (5, 0.1),
+      (14, 0.1),
+      (15, 0.2),
+      (53, 0.5),
+      (94, 0.9),
+      (95, 1.0),
+      (100, 1.0),
+    ]) {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Center(
+            child: BatteryDetails(
+              name: 'Alex',
+              battery: BatteryStatus(
+                percent: level,
+                saver: true,
+                charging: true,
+              ),
+            ),
+          ),
+        ),
+      );
+
+      final track = find.descendant(
+        of: find.byType(BatteryIcon),
+        matching: find.byType(FractionallySizedBox),
+      );
+      final fill = find.descendant(
+        of: track,
+        matching: find.byType(ColoredBox),
+      );
+      expect(
+        tester.getSize(fill).width,
+        closeTo(tester.getSize(track).width * fraction, 0.01),
+      );
+      expect(tester.getTopLeft(fill).dx, tester.getTopLeft(track).dx);
+      expect(
+        find.text(level == null ? 'Battery unknown' : '$level%'),
+        findsOneWidget,
+      );
+      expect(find.byIcon(Icons.add_rounded), findsOneWidget);
+      expect(find.byIcon(Icons.bolt), findsOneWidget);
+    }
+  });
+
   test('only a newer explicit saver reading overrides a sidecar report', () {
     BatteryStatus reading(Map<String, dynamic> attributes, int timestamp) =>
         BatteryStatus.from(

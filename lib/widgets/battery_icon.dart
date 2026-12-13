@@ -16,8 +16,11 @@ class BatteryIcon extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final ink = Theme.of(context).colorScheme.onSurface;
     final level = battery.percent;
+    final fill = ((level ?? 0) / 10).round() / 10;
+    final ink = level != null && fill == 0
+        ? color
+        : Theme.of(context).colorScheme.onSurface;
     return Semantics(
       label: [
         level == null ? 'Battery unknown' : 'Battery $level%',
@@ -32,23 +35,36 @@ class BatteryIcon extends StatelessWidget {
             width: battery.saver && battery.charging ? 34 : 27,
             height: 19,
             decoration: BoxDecoration(
-              color: color,
+              color: Color.lerp(Colors.white, color, 0.2),
               borderRadius: BorderRadius.circular(4),
               border: Border.all(color: ink, width: 1.5),
             ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                if (battery.saver)
-                  const Icon(
-                    Icons.add_rounded,
-                    size: 15,
-                    weight: 700,
-                    color: Colors.black,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(2.5),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  FractionallySizedBox(
+                    alignment: Alignment.centerLeft,
+                    widthFactor: fill,
+                    child: ColoredBox(color: color),
                   ),
-                if (battery.charging)
-                  const Icon(Icons.bolt, size: 15, color: Colors.black),
-              ],
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      if (battery.saver)
+                        const Icon(
+                          Icons.add_rounded,
+                          size: 15,
+                          weight: 700,
+                          color: Colors.black,
+                        ),
+                      if (battery.charging)
+                        const Icon(Icons.bolt, size: 15, color: Colors.black),
+                    ],
+                  ),
+                ],
+              ),
             ),
           ),
           Container(width: 2.5, height: 8, color: ink),
