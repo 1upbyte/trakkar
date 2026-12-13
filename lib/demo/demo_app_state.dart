@@ -83,6 +83,7 @@ class DemoAppState extends AppState {
         fixTime: now,
         accuracy: 8,
         address: '1 W 85th St, New York, NY',
+        attributes: const {'batteryLevel': 88, 'charge': true},
       ),
       // Driving across midtown (shows the driving badge at >= 10 mph).
       2: TraccarPosition(
@@ -96,7 +97,7 @@ class DemoAppState extends AppState {
         course: 45,
         accuracy: 12,
         address: '6th Ave & W 42nd St, New York, NY',
-        attributes: const {'motion': true},
+        attributes: const {'motion': true, 'batteryLevel': 17, 'charge': true},
       ),
       // Inside the "Work" polygon, a few minutes old.
       3: TraccarPosition(
@@ -108,6 +109,7 @@ class DemoAppState extends AppState {
         fixTime: now.subtract(const Duration(minutes: 4)),
         accuracy: 15,
         address: 'Grand Central Terminal, New York, NY',
+        attributes: const {'batteryLevel': 64},
       ),
       // Close to Sam so the two cluster at lower zoom levels.
       4: TraccarPosition(
@@ -119,6 +121,7 @@ class DemoAppState extends AppState {
         fixTime: now.subtract(const Duration(minutes: 20)),
         accuracy: 20,
         address: '89 E 42nd St, New York, NY',
+        attributes: const {'batteryLevel': 35, 'batterySaver': true},
       ),
       // Offline with an old fix across the river.
       5: TraccarPosition(
@@ -130,6 +133,7 @@ class DemoAppState extends AppState {
         fixTime: now.subtract(const Duration(hours: 6)),
         accuracy: 30,
         address: 'Crown Heights, Brooklyn, NY',
+        attributes: const {'batteryLevel': 8, 'batterySaver': true},
       ),
     };
     deviceImages = const {};

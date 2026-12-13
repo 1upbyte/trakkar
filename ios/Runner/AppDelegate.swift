@@ -5,6 +5,30 @@ import UIKit
 import TraccarClientSDK
 import TrakkarLiveTrackingSDK
 
+private final class BatterySaverStream: NSObject, FlutterStreamHandler {
+  private var observer: NSObjectProtocol?
+
+  func onListen(withArguments arguments: Any?, eventSink events: @escaping FlutterEventSink) -> FlutterError? {
+    observer = NotificationCenter.default.addObserver(
+      forName: .NSProcessInfoPowerStateDidChange, object: nil, queue: .main
+    ) { _ in
+      events(ProcessInfo.processInfo.isLowPowerModeEnabled)
+    }
+    events(ProcessInfo.processInfo.isLowPowerModeEnabled)
+    return nil
+  }
+
+  func onCancel(withArguments arguments: Any?) -> FlutterError? {
+    if let observer { NotificationCenter.default.removeObserver(observer) }
+    observer = nil
+    return nil
+  }
+
+  deinit {
+    if let observer { NotificationCenter.default.removeObserver(observer) }
+  }
+}
+
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
   private var locationPermissionManager: CLLocationManager?
@@ -104,6 +128,10 @@ import TrakkarLiveTrackingSDK
       }
     }
     trackingSupportChannel = channel
+    FlutterEventChannel(
+      name: "com.oneupbyte.trakkar/battery-saver",
+      binaryMessenger: engineBridge.applicationRegistrar.messenger()
+    ).setStreamHandler(BatterySaverStream())
   }
 
   private func requestAlwaysLocationIfNeeded() {

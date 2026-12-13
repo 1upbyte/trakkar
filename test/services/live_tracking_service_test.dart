@@ -6,6 +6,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:trakkar/models/battery_status.dart';
 import 'package:trakkar/services/traccar_api.dart';
 import 'package:trakkar/services/tracking/live_tracking_service.dart';
 
@@ -13,6 +14,51 @@ void main() {
   const channel = MethodChannel('trakkar/live_tracking');
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => FlutterSecureStorage.setMockInitialValues({}));
+
+  testWidgets(
+    'initial and renewed views return saver changes without extra requests',
+    (tester) async {
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async => null);
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final snapshots = <Map<int, BatterySaverReport>>[];
+      final requests = <http.Request>[];
+      final service = LiveTrackingService(
+        sessionCookie: 'JSESSIONID=test',
+        uniqueId: 'viewer',
+        endpoint: 'https://live.test',
+        onBatterySavers: snapshots.add,
+        client: MockClient((request) async {
+          requests.add(request);
+          return http.Response(
+            jsonEncode({
+              'batterySavers': {
+                '1': {
+                  'enabled': requests.length == 1,
+                  'observedAt': 1000 * requests.length,
+                },
+                '2': {'enabled': 'false', 'observedAt': 1},
+                '3': {'enabled': true, 'observedAt': 1},
+              },
+            }),
+            200,
+          );
+        }),
+      );
+      addTearDown(service.dispose);
+      service.setDevices([1, 2]);
+      service.setVisible(true);
+      await tester.pump();
+      expect(requests.single.url.path, startsWith('/v1/views/'));
+      expect(snapshots.single, {1: (enabled: true, observedAt: 1000)});
+      await tester.pump(const Duration(seconds: 15));
+      expect(requests.map((request) => request.method), ['PUT', 'PUT']);
+      expect(snapshots.last, {1: (enabled: false, observedAt: 2000)});
+      service.setVisible(false);
+      await tester.pump();
+    },
+  );
 
   for (final platform in [TargetPlatform.iOS, TargetPlatform.android]) {
     testWidgets('$platform recovers activation only after a successful lease', (
@@ -93,8 +139,13 @@ void main() {
     expect(requests, isEmpty);
     service.setVisible(true);
     await tester.pump();
-    expect(requests.map((r) => r.method), ['POST', 'PUT']);
-    expect(jsonDecode(requests.last.body)['deviceIds'], [12, 13]);
+    expect(requests.map((r) => r.method), unorderedEquals(['POST', 'PUT']));
+    expect(
+      jsonDecode(
+        requests.singleWhere((r) => r.method == 'PUT').body,
+      )['deviceIds'],
+      [12, 13],
+    );
     expect(requests.first.headers['X-Traccar-Session'], 'JSESSIONID=test');
     expect(native.any((call) => call.method == 'register'), isTrue);
     expect(native.where((call) => call.method == 'reconcile').length, 1);
@@ -289,6 +340,8 @@ void main() {
 
     service.setDevices([12]);
     service.setVisible(true);
+    await tester.pump();
+    expect(requests.where((r) => r.method == 'PUT').length, 1);
     await tester.pump(const Duration(seconds: 11));
     expect(requests.where((r) => r.method == 'PUT').length, 1);
     service.setVisible(false);

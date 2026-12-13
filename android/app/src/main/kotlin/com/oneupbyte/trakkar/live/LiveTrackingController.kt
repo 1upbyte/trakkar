@@ -1,6 +1,10 @@
 package com.oneupbyte.trakkar.live
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import com.oneupbyte.trakkar.BuildConfig
@@ -17,6 +21,56 @@ object LiveTrackingController {
     private var generation = 0
     private var deadline = 0L
     private const val PREFS = "trakkar-live-tracking"
+
+    // The provider runs once per tracking process, including launches without
+    // an Activity. Flutter only listens for the Traccar-only fallback.
+    var onBatterySaver: ((Boolean) -> Unit)? = null
+
+    fun observeBatterySaver(context: Context) {
+        val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+        context.registerReceiver(object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                onBatterySaver?.invoke(power.isPowerSaveMode)
+                val pending = goAsync()
+                scope.launch {
+                    try {
+                        reportBatterySaver(context.applicationContext)
+                    } finally {
+                        pending.finish()
+                    }
+                }
+            }
+        }, IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED))
+    }
+
+    fun setReportingEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean("enabled", enabled).apply()
+    }
+
+    private suspend fun reportBatterySaver(context: Context) = withContext(Dispatchers.IO) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (!prefs.getBoolean("enabled", false)) return@withContext
+        val endpoint = prefs.getString("endpoint", null) ?: return@withContext
+        val token = prefs.getString("token", null) ?: return@withContext
+        val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+        val body = JSONObject().put("enabled", power.isPowerSaveMode)
+            .put("observedAt", System.currentTimeMillis()).toString()
+        try {
+            val connection = URI("$endpoint/v1/battery-saver").toURL().openConnection() as HttpURLConnection
+            try {
+                connection.connectTimeout = 3000
+                connection.readTimeout = 3000
+                connection.instanceFollowRedirects = false
+                connection.requestMethod = "PUT"
+                connection.doOutput = true
+                connection.setRequestProperty("Authorization", "Bearer $token")
+                connection.setRequestProperty("Content-Type", "application/json")
+                connection.outputStream.use { it.write(body.toByteArray()) }
+                connection.responseCode
+            } finally { connection.disconnect() }
+        } catch (_: Exception) { /* Retry on the next device-session check. */ }
+    }
 
     suspend fun configure(context: Context, arguments: Map<*, *>) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -156,6 +210,11 @@ object LiveTrackingController {
                 connection.setRequestProperty("Authorization", "Bearer $token")
                 if (connection.responseCode != 200) return@withContext 0L
                 val value = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+                val saved = value.optJSONObject("batterySaver")
+                val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+                if (saved != null && saved.opt("enabled") != power.isPowerSaveMode) {
+                    scope.launch { reportBatterySaver(context) }
+                }
                 LiveTrackingLease.deadline(
                     value.getLong("expiresAt"), value.getLong("serverTime"), SystemClock.elapsedRealtime(),
                 )

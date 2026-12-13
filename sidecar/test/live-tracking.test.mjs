@@ -80,6 +80,34 @@ for (const value of [undefined,'0','true','1']) {
   });
 }
 
+test('saver reports follow the phone and appear on authorized initial views and renewals',async t=> {
+  const {call,base,advance}=await fixture(t);
+  const {deviceToken}=await (await call('/v1/devices','POST',registration)).json();
+  const headers={Authorization:`Bearer ${deviceToken}`};
+  const report=(enabled,observedAt)=>fetch(base+'/v1/battery-saver',{
+    method:'PUT',headers,body:JSON.stringify({enabled,observedAt}),
+  });
+  const view=(deviceIds,user)=>call('/v1/views/abcdefghijklmnop','PUT',{deviceIds},user);
+  const statuses=async ids=>(await (await view(ids)).json()).batterySavers;
+  assert.equal((await report('true',1000)).status,400);
+  assert.equal((await report(true,-1)).status,400);
+  assert.deepEqual(await statuses([10]),{});
+  assert.equal((await report(true,1000)).status,200);
+  assert.deepEqual((await (await view([10],'friend')).json()).batterySavers,
+    {10:{enabled:true,observedAt:1000}});
+  assert.deepEqual(await statuses([11]),{});
+  assert.equal((await view([11],'friend')).status,403);
+  advance(15000);
+  await report(false,16000);
+  await report(true,12000);
+  assert.deepEqual(await statuses([10,11]),{10:{enabled:false,observedAt:16000}});
+  const session=await (await fetch(base+'/v1/device-session',{headers})).json();
+  assert.deepEqual(session.batterySaver,{enabled:false,observedAt:16000});
+  await call('/v1/devices/claim','POST',{uniqueId:'phone',installationToken:replacementToken,replace:true});
+  assert.equal((await report(true,17000)).status,401);
+  assert.deepEqual(await statuses([10]),{});
+});
+
 test('registration automatically claims accessible devices without an owner mapping',async t=> {
   const {call}=await fixture(t);
   assert.equal((await call('/v1/devices','POST',{...registration,uniqueId:'other'},'friend')).status,403);

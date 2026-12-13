@@ -12,6 +12,29 @@ struct NativeRegressions {
       var stale = LiveTrackingState.load()!
       var current = LiveTrackingState.load()!
       switch CommandLine.arguments[1] {
+      case "battery-saver":
+        current.endpoint = "https://sidecar.test/live/"
+        try current.save()
+        NativeTestRuntime.saverReply = ",\"batterySaver\":{}"
+        _ = await current.fetchExpiry()
+        for _ in 0..<100 where NativeTestRuntime.saverReports.isEmpty { await Task.yield() }
+        guard let report = NativeTestRuntime.saverReports.first,
+              report.url?.absoluteString == "https://sidecar.test/live/v1/battery-saver",
+              report.value(forHTTPHeaderField: "Authorization") == "Bearer old-token",
+              let data = report.httpBody,
+              let body = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              body["enabled"] as? Bool == ProcessInfo.processInfo.isLowPowerModeEnabled,
+              body["observedAt"] as? Int64 == Int64(Date().timeIntervalSince1970 * 1000) else {
+          throw Failure.message("missed saver status was not repaired")
+        }
+        _ = LiveTrackingState.saverObserver
+        NotificationCenter.default.post(name: .NSProcessInfoPowerStateDidChange, object: nil)
+        for _ in 0..<100 where NativeTestRuntime.saverReports.count < 2 { await Task.yield() }
+        _ = try LiveTrackingState.updatingEnabled(false)
+        await current.reportBatterySaver()
+        guard NativeTestRuntime.saverReports.count == 2 else {
+          throw Failure.message("missing saver event or a report after stopping")
+        }
       case "disable-contention":
         NativeTestRuntime.beforeLock = {
           var latest = LiveTrackingState.load()!
@@ -146,6 +169,7 @@ struct NativeRegressions {
                 Set(String(decoding: body, as: UTF8.self).split(separator: "&")) == [
                   "id=new%2Bphone%20%26%20caf%C3%A9", "lat=40.0", "lon=-74.0", "timestamp=1000",
                   "accuracy=20.0", "altitude=5.0", "speed=3.89", "bearing=90.0", "batt=75", "charge=false",
+                  "batterySaver=\(ProcessInfo.processInfo.isLowPowerModeEnabled)",
                 ] else {
             throw Failure.message("extension uploaded an invalid position or used the old configuration")
           }

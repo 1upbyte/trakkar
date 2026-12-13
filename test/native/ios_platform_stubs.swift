@@ -131,6 +131,8 @@ enum NativeTestRuntime {
     return UInt64(uptime * 1_000_000_000 * Double(timebase.denom) / Double(timebase.numer))
   }
   static var uploads: [URLRequest] = []
+  static var saverReports: [URLRequest] = []
+  static var saverReply = ""
   static var pushFix: CLLocation?
   static var pushFixes: [(advanceSeconds: Double, location: CLLocation)] = []
   static var uploadFailuresRemaining = 0
@@ -176,6 +178,11 @@ enum NativeTestRuntime {
 final class URLSession {
   static let shared = URLSession()
   func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+    if request.httpMethod == "PUT" {
+      NativeTestRuntime.saverReports.append(request)
+      return (Data(), HTTPURLResponse(url: request.url!, statusCode: 200,
+                                      httpVersion: nil, headerFields: nil)!)
+    }
     if request.httpMethod == "POST" {
       NativeTestRuntime.uploads.append(request)
       if NativeTestRuntime.uploadFailuresRemaining > 0 {
@@ -193,6 +200,6 @@ final class URLSession {
     guard NativeTestRuntime.networkAvailable else { throw URLError(.notConnectedToInternet) }
     let response = HTTPURLResponse(url: request.url!, statusCode: 200,
                                   httpVersion: nil, headerFields: nil)!
-    return (Data("{\"expiresAt\":1030000,\"serverTime\":1000000}".utf8), response)
+    return (Data("{\"expiresAt\":1030000,\"serverTime\":1000000\(NativeTestRuntime.saverReply)}".utf8), response)
   }
 }

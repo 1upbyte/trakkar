@@ -103,6 +103,31 @@ public struct LiveTrackingState: Codable {
       notification: NotificationConfig(text: "Trakkar is sharing your location"))
   }
 
+  // Both Runner and the location extension can be the only process awake.
+  // Keep the observer independent of the Flutter engine in either process.
+  static let saverObserver = NotificationCenter.default.addObserver(
+    forName: .NSProcessInfoPowerStateDidChange, object: nil, queue: .main
+  ) { _ in
+    Task { await LiveTrackingState.load()?.reportBatterySaver() }
+  }
+
+  func reportBatterySaver() async {
+    guard enabled, let endpoint, let deviceToken,
+          let current = Self.load(), current.enabled, current.deviceToken == deviceToken,
+          current.endpoint == endpoint, current.deviceId == deviceId,
+          let url = URL(string: "\(endpoint.trimmingCharacters(in: CharacterSet(charactersIn: "/")))/v1/battery-saver"),
+          url.scheme == "https" else { return }
+    var request = URLRequest(url: url, timeoutInterval: 5)
+    request.httpMethod = "PUT"
+    request.setValue("Bearer \(deviceToken)", forHTTPHeaderField: "Authorization")
+    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    request.httpBody = try? JSONSerialization.data(withJSONObject: [
+      "enabled": ProcessInfo.processInfo.isLowPowerModeEnabled,
+      "observedAt": Int64(Date().timeIntervalSince1970 * 1000),
+    ])
+    _ = try? await URLSession.shared.data(for: request)
+  }
+
   func fetchExpiry() async -> Double? {
     guard let endpoint, let deviceToken, let base = URL(string: endpoint), base.scheme == "https",
           let url = URL(string: "\(endpoint.trimmingCharacters(in: CharacterSet(charactersIn: "/")))/v1/device-session") else { return nil }
@@ -113,13 +138,22 @@ public struct LiveTrackingState: Codable {
       let (data, response) = try await URLSession.shared.data(for: request)
       guard (response as? HTTPURLResponse)?.statusCode == 200 else { return 0 }
       let reply = try JSONDecoder().decode(LeaseReply.self, from: data)
+      // Repair a missed change or a failed upload without delaying the lease.
+      if let saved = reply.batterySaver, saved.enabled != ProcessInfo.processInfo.isLowPowerModeEnabled {
+        Task { await reportBatterySaver() }
+      }
       let remaining = min(30_000, max(0, reply.expiresAt - reply.serverTime))
       // Include time spent waiting for the response in the bounded lifetime.
       return startedAt + remaining
     } catch { return nil }
   }
 }
-private struct LeaseReply: Decodable { let expiresAt: Double; let serverTime: Double }
+private struct LeaseReply: Decodable {
+  struct Saver: Decodable { let enabled: Bool? }
+  let expiresAt: Double
+  let serverTime: Double
+  let batterySaver: Saver?
+}
 public enum LiveTrackingError: Error { case appGroupUnavailable, stateChanged }
 
 @MainActor
@@ -135,6 +169,7 @@ public final class LiveTrackingCoordinator {
   public func observe() {
     guard !observing else { return }
     observing = true
+    _ = LiveTrackingState.saverObserver
     CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), nil, { _, _, _, _, _ in
       Task { @MainActor in LiveTrackingCoordinator.shared.resume() }
     }, "com.oneupbyte.trakkar.live.changed" as CFString, nil, .deliverImmediately)
@@ -299,6 +334,7 @@ public final class LocationPushReporter {
       defer { completion() }
       guard payload["type"] as? String == "live_tracking",
             var state = LiveTrackingState.load(), state.enabled, state.deviceToken != nil else { return }
+      _ = LiveTrackingState.saverObserver
       let authorization: Any?
       if #available(iOS 18.0, *) {
         authorization = CLServiceSession(authorization: .always)
@@ -400,6 +436,7 @@ public final class LocationPushReporter {
       "lon": String(location.coordinate.longitude),
       "timestamp": String(Int64(location.timestamp.timeIntervalSince1970)),
       "accuracy": String(location.horizontalAccuracy),
+      "batterySaver": String(ProcessInfo.processInfo.isLowPowerModeEnabled),
     ]
     if location.verticalAccuracy >= 0 { fields["altitude"] = String(location.altitude) }
     if location.speed >= 0 { fields["speed"] = String((location.speed * 194.384).rounded() / 100) }
@@ -408,7 +445,7 @@ public final class LocationPushReporter {
     let device = UIDevice.current
     let wasMonitoring = device.isBatteryMonitoringEnabled
     device.isBatteryMonitoringEnabled = true
-    if device.batteryLevel >= 0 { fields["batt"] = String(Int(device.batteryLevel * 100)) }
+    if device.batteryLevel >= 0 { fields["batt"] = String(Int((device.batteryLevel * 100).rounded())) }
     switch device.batteryState {
     case .charging, .full: fields["charge"] = "true"
     case .unplugged: fields["charge"] = "false"

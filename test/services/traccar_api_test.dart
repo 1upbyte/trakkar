@@ -17,6 +17,54 @@ void main() {
     managerPassword: 'password',
   );
 
+  test('sharing battery saver preserves the latest profile and skips redundant writes', () async {
+    final original = TraccarDevice.fromJson({
+      'id': 3,
+      'name': 'Alex',
+      'uniqueId': 'alex',
+    });
+    var profile = {
+      ...original.raw,
+      'name': 'Alex R.',
+      'attributes': {'deviceImage': 'new.png'},
+    };
+    var writes = 0;
+    final api = TraccarApi(
+      config: config,
+      client: MockClient((request) async {
+        if (request.url.path == '/api/session') {
+          return http.Response(
+            '{}',
+            200,
+            headers: {'set-cookie': 'JSESSIONID=test'},
+          );
+        }
+        if (request.method == 'GET') {
+          expect(request.url.queryParameters['uniqueId'], 'alex');
+          return http.Response(jsonEncode([profile]), 200);
+        }
+        expect(request.method, 'PUT');
+        expect(request.url.path, '/api/devices/3');
+        writes++;
+        profile = jsonDecode(request.body) as Map<String, dynamic>;
+        return http.Response(request.body, 200);
+      }),
+    );
+    addTearDown(api.close);
+    await api.login();
+    final result = await api.updateBatterySaver(original, true);
+    expect(result?.name, 'Alex R.');
+    expect(result?.attributes, {
+      'deviceImage': 'new.png',
+      'trakkarBatterySaver': true,
+    });
+    await api.updateBatterySaver(original, true);
+    expect(writes, 1);
+    final restored = await api.updateBatterySaver(original, false);
+    expect(restored?.attributes['trakkarBatterySaver'], isFalse);
+    expect(writes, 2);
+  });
+
   test(
     'uses a Traccar session cookie for device and position requests',
     () async {

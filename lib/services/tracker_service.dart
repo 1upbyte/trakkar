@@ -62,6 +62,11 @@ class TrackerService {
     'com.oneupbyte.trakkar/tracking-support',
   );
 
+  Stream<bool> get batterySaverChanges =>
+      const EventChannel('com.oneupbyte.trakkar/battery-saver')
+          .receiveBroadcastStream()
+          .cast<bool>();
+
   Future<void> configure({
     required Uri serverUrl,
     required String deviceId,

@@ -9,6 +9,7 @@ import 'package:trakkar/models/theme_preference.dart';
 import 'package:trakkar/models/traccar_device.dart';
 import 'package:trakkar/models/traccar_position.dart';
 import 'package:trakkar/screens/people_screen.dart';
+import 'package:trakkar/widgets/battery_icon.dart';
 import 'package:trakkar/widgets/location_freshness_dot.dart';
 
 void main() {
@@ -103,6 +104,7 @@ void main() {
           valid: true,
           fixTime: id == 1 ? now.subtract(const Duration(minutes: 1)) : now,
           address: 'Home',
+          attributes: {'batteryLevel': id == 1 ? 20 : 21},
         ),
     };
     await tester.pumpWidget(
@@ -127,6 +129,14 @@ void main() {
       return (container.decoration! as BoxDecoration).color;
     }
 
+    expect(find.byType(LowBatteryBadge), findsOneWidget);
+    expect(
+      tester
+          .widget<LowBatteryBadge>(find.byType(LowBatteryBadge))
+          .battery
+          .percent,
+      20,
+    );
     expect(dotFor('Alex'), Colors.grey);
     expect(dotFor('Blake'), const Color(0xFF36A269));
     await tester.pump(const Duration(seconds: 15));

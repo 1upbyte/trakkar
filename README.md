@@ -105,6 +105,19 @@ The app loads initial state from `GET /api/devices`, `GET /api/positions`,
 socket closes in the background and reconnects on resume; repeated failures use
 an exponential backoff capped at five minutes.
 
+Individual map markers and People avatars show a red battery at 0–10% and a
+yellow battery at 11–20%. Tap a map marker for the percentage at any level.
+A plus means battery saver is on and a lightning bolt means charging.
+
+The app reads `batteryLevel` and `charge` from the last Traccar position.
+With live tracking configured, registered phones report changes to Android
+Battery Saver or iOS Low Power Mode to the sidecar. Viewers receive the
+latest status on opening the app and on each 15-second renewal. A suspended
+phone can catch up at its next device session check. The iOS location push
+extension also reports `batterySaver` with each fix. Without a sidecar,
+Trakkar uses the `trakkarBatterySaver` device attribute, which requires
+Traccar device edit access.
+
 When live tracking is configured, opening the app in the foreground requests
 live tracking for the account's devices, including this phone if it is in that
 list. Participating phones temporarily request location updates every five

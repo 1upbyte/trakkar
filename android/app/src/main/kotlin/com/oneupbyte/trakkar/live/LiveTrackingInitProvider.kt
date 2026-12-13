@@ -11,6 +11,7 @@ class LiveTrackingInitProvider : ContentProvider() {
     override fun onCreate(): Boolean {
         context?.let {
             LocalDiagnostics.install(it)
+            LiveTrackingController.observeBatterySaver(it)
             LiveTrackingController.reconcile(it)
         }
         return true

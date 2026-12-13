@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'models/battery_status.dart';
 import 'models/named_place.dart';
 import 'models/provisioning_config.dart';
 import 'models/theme_preference.dart';
@@ -62,6 +63,10 @@ class AppState extends ChangeNotifier {
   ProvisioningConfig? provisioning;
   TraccarApi? _api;
   StreamSubscription<Map<String, dynamic>>? _liveSubscription;
+  StreamSubscription<bool>? _batterySubscription;
+  bool? _batterySaver;
+  Map<int, BatterySaverReport> _batteryReports = const {};
+  Future<void> _batteryUpdate = Future.value();
   Timer? _reconnectTimer;
   Timer? _drivingExpiryTimer;
   bool _appForeground = false;
@@ -322,6 +327,7 @@ class AppState extends ChangeNotifier {
         _loadMapTilerKey(api),
       ]);
       devices = results[0] as List<TraccarDevice>;
+      _watchBatterySaver();
       _liveTracking?.setDevices(devices.map((device) => device.id));
       positions = mergeLastKnownPositions({
         for (final entry in positions.entries)
@@ -369,6 +375,65 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  BatteryStatus batteryFor(TraccarPosition? position, TraccarDevice? device) =>
+      BatteryStatus.from(
+        position,
+        device,
+        report: _batteryReports[device?.id ?? position?.deviceId],
+      );
+
+  void applyBatterySavers(Map<int, BatterySaverReport> reports) {
+    if (mapEquals(_batteryReports, reports)) return;
+    _batteryReports = reports;
+    notifyListeners();
+  }
+
+  void _watchBatterySaver() {
+    // With a sidecar the native tracker reports changes even without Flutter.
+    if (_liveTracking?.enabled == true ||
+        !tracking ||
+        _api == null ||
+        ownDevice == null) {
+      unawaited(_batterySubscription?.cancel());
+      _batterySubscription = null;
+      _batterySaver = null;
+      return;
+    }
+    _batterySubscription ??= _tracker.batterySaverChanges.listen((enabled) {
+      _batterySaver = enabled;
+      _syncBatterySaver();
+    }, onError: (Object _) => debugPrint('Battery saver unavailable.'));
+    _syncBatterySaver();
+  }
+
+  void _syncBatterySaver() {
+    final api = _api;
+    if (api == null || _batterySaver == null) return;
+    // Serialize changes so a slow request can't undo a newer toggle.
+    _batteryUpdate = _batteryUpdate.then((_) async {
+      final enabled = _batterySaver;
+      final device = ownDevice;
+      if (api != _api ||
+          !tracking ||
+          enabled == null ||
+          device == null ||
+          BatteryStatus.deviceSaver(device) == enabled) {
+        return;
+      }
+      try {
+        final updated = await api.updateBatterySaver(device, enabled);
+        if (api != _api || updated == null) return;
+        devices = [
+          for (final item in devices) item.id == updated.id ? updated : item,
+        ];
+        notifyListeners();
+      } on Object {
+        // Retry on refresh or resume. A read-only manager must still track.
+        debugPrint('Could not share battery saver status.');
+      }
+    });
+  }
+
   bool isDriving(TraccarPosition position) =>
       _drivingStatus.isDriving(position);
 
@@ -397,11 +462,13 @@ class AppState extends ChangeNotifier {
 
     _reconnectAttempts = 0;
     if (phase == AppPhase.ready && _api != null) {
+      _syncBatterySaver();
       _connectLive();
     }
   }
 
   void _configureLiveTracking(TraccarApi api) {
+    _batteryReports = const {};
     _liveTracking?.setVisible(false);
     _liveTracking?.dispose();
     final cookie = api.sessionCookie;
@@ -413,6 +480,7 @@ class AppState extends ChangeNotifier {
       sessionCookie: cookie,
       uniqueId: deviceUsername,
       endpoint: api.config.liveTrackingUrl?.toString() ?? '',
+      onBatterySavers: applyBatterySavers,
       credentialStore: _credentialStore,
     );
     _liveTracking!.setDevices(devices.map((device) => device.id));
@@ -541,6 +609,7 @@ class AppState extends ChangeNotifier {
         await _tracker.stop();
       }
       tracking = await _tracker.isTracking();
+      _watchBatterySaver();
       await _preferences.setBool(_trackingWantedKey, tracking);
       await refreshTrackingHealth();
     } on Object catch (error) {
@@ -831,6 +900,7 @@ class AppState extends ChangeNotifier {
     // storage cleanup can take time, and must not trap the user on Settings.
     final liveTracking = _liveTracking;
     _liveTracking = null;
+    _batteryReports = const {};
     liveTracking?.setVisible(false);
     final subscription = _liveSubscription;
     _liveSubscription = null;
@@ -849,6 +919,7 @@ class AppState extends ChangeNotifier {
     firstName = '';
     deviceUsername = '';
     tracking = false;
+    _watchBatterySaver();
     liveConnected = false;
     devices = const [];
     positions = const {};
@@ -912,7 +983,9 @@ class AppState extends ChangeNotifier {
     _liveGeneration += 1;
     _reconnectTimer?.cancel();
     unawaited(_liveSubscription?.cancel());
+    unawaited(_batterySubscription?.cancel());
     _api?.close();
+    _api = null;
     _drivingExpiryTimer?.cancel();
     super.dispose();
   }

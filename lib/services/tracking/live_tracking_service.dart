@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 
+import '../../models/battery_status.dart';
 import '../credential_store.dart';
 import '../traccar_api.dart';
 
@@ -15,6 +16,7 @@ class LiveTrackingService {
     required this.sessionCookie,
     required this.uniqueId,
     required this.endpoint,
+    this.onBatterySavers,
     http.Client? client,
     CredentialStore? credentialStore,
     this.channel = const MethodChannel('trakkar/live_tracking'),
@@ -28,6 +30,7 @@ class LiveTrackingService {
   final String sessionCookie;
   final String uniqueId;
   final String endpoint;
+  final ValueChanged<Map<int, BatterySaverReport>>? onBatterySavers;
   final http.Client _client;
   final CredentialStore _credentialStore;
   final MethodChannel channel;
@@ -38,6 +41,7 @@ class LiveTrackingService {
   bool _disposed = false;
   bool _resetting = false;
   bool _busy = false;
+  bool _renewAgain = false;
   Future<void>? _registering;
   int? _registeredDeviceId;
   String? _registeredPushToken;
@@ -160,7 +164,9 @@ class LiveTrackingService {
     _timer?.cancel();
     _timer = null;
     if (visible) {
-      unawaited(_renew());
+      // Startup can precede the initial Traccar device list. setDevices
+      // requests the first view as soon as that list arrives.
+      if (_devices.isNotEmpty) unawaited(_renew());
       _timer = Timer.periodic(
         const Duration(seconds: 15),
         (_) => unawaited(_renew()),
@@ -170,12 +176,37 @@ class LiveTrackingService {
     }
   }
 
+  void _readBatterySavers(http.Response response) {
+    if (onBatterySavers == null) return;
+    try {
+      final body = jsonDecode(response.body);
+      if (body is! Map || body['batterySavers'] is! Map) return;
+      final statuses = body['batterySavers'] as Map;
+      final reports = <int, BatterySaverReport>{};
+      for (final id in _devices) {
+        final status = statuses['$id'];
+        if (status case {'enabled': bool enabled, 'observedAt': int time}
+            when time > 0) {
+          reports[id] = (enabled: enabled, observedAt: time);
+        }
+      }
+      onBatterySavers!(reports);
+    } on FormatException {
+      // An older or malformed response must not block lease reconciliation.
+    }
+  }
+
   Future<void> _renew() async {
-    if (_busy || !_visible || _disposed || _resetting) return;
+    if (!_visible || _disposed || _resetting) return;
+    if (_busy) {
+      _renewAgain = true;
+      return;
+    }
     _busy = true;
     try {
-      await register();
-      if (!_visible || _disposed || _resetting) return;
+      // A viewer can fetch status even if local push registration stalls.
+      final registration = register();
+      _renewAgain = false;
       final response = await _client
           .put(
             _uri('/v1/views/$_viewId'),
@@ -183,21 +214,24 @@ class LiveTrackingService {
             body: jsonEncode({'deviceIds': _devices.toList()}),
           )
           .timeout(const Duration(seconds: 10));
+      if (response.statusCode != 200 || !_visible || _disposed || _resetting) {
+        return;
+      }
+      if (!_renewAgain) _readBatterySavers(response);
+      await registration;
+      if (!_visible || _disposed || _resetting) return;
       // An open phone can recover a missed/delayed activation push by
       // reading its own authorized lease after the viewer lease exists.
-      if (response.statusCode == 200 &&
-          (defaultTargetPlatform == TargetPlatform.android ||
+      if ((defaultTargetPlatform == TargetPlatform.android ||
               defaultTargetPlatform == TargetPlatform.iOS) &&
-          _registeredDeviceId != null &&
-          _visible &&
-          !_disposed &&
-          !_resetting) {
+          _registeredDeviceId != null) {
         await channel.invokeMethod<void>('reconcile');
       }
     } on Object {
       debugPrint('Live tracking session renewal unavailable.');
     } finally {
       _busy = false;
+      if (_renewAgain && _visible) unawaited(_renew());
       // A renewal already in flight can finish after the app goes into the background.
       if (!_visible && !_disposed) await _release();
     }

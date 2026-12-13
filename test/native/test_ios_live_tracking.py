@@ -56,6 +56,9 @@ class IOSLiveTrackingTests(unittest.TestCase):
     def test_stale_lease_write_preserves_new_registration(self):
         self.run_case("registration")
 
+    def test_saver_changes_reconciliation_and_stop(self):
+        self.run_case("battery-saver")
+
     def test_registration_during_activation_is_reconciled(self):
         self.run_case("activation-registration")
 

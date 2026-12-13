@@ -304,6 +304,28 @@ active session does not need another push. This keeps repeated app opens respons
 while protecting Apple's approximately 360-events-per-day quota; it does not
 represent an unlimited-live-tracking guarantee.
 
+## Battery saver
+
+Deploy the updated sidecar before updating the apps. It creates the
+`battery_saver` table in the existing SQLite database at startup. There are
+no new environment variables or push types. If a reverse proxy restricts
+routes, allow `PUT /v1/battery-saver` and forward the Authorization header.
+
+While tracking is enabled, registered phones report saver changes using
+their device token. Android listens in the tracking process. Both the iOS
+app and location push extension can report changes while running. The next
+device session check repairs missed or failed reports. A suspended or
+offline phone may therefore appear out of date until it runs and reconnects.
+Stopping tracking stops reports. Removing or transferring the registration
+clears the stored reading.
+
+The initial view and each 15-second renewal return the latest readings for
+the requested devices. No extra viewer connection or notification is needed.
+`batterySavers` maps device IDs to `{enabled, observedAt}`, omitting unknown
+values. The phone supplies `observedAt` in Unix milliseconds so older reports
+cannot replace newer ones. A later iOS fix with an explicit `batterySaver`
+value takes precedence. The sidecar never receives coordinates for this feature.
+
 ## HTTP contract
 
 Viewer endpoints use `X-Traccar-Session: JSESSIONID=...`. The sidecar validates that
@@ -314,9 +336,10 @@ manager URL or store the cookie persistently.
 | --- | --- | --- |
 | `POST /v1/devices` | `{uniqueId, platform, pushToken}`; owner only | `{deviceId, deviceToken}` |
 | `DELETE /v1/devices` | `{deviceId}`; registered owner only | `{}` |
-| `PUT /v1/views/<viewId>` | `{deviceIds:[...]}`; all targets must be accessible | `{expiresAt}` in epoch milliseconds |
+| `PUT /v1/views/<viewId>` | `{deviceIds:[...]}` for accessible devices | `{expiresAt,batterySavers}` |
 | `DELETE /v1/views/<viewId>` | authenticated viewer | `{}` |
-| `GET /v1/device-session` | `Authorization: Bearer <deviceToken>` | `{expiresAt,serverTime}`; expiry zero means inactive |
+| `PUT /v1/battery-saver` | `Authorization: Bearer <deviceToken>` and `{enabled,observedAt}` | `{}` |
+| `GET /v1/device-session` | `Authorization: Bearer <deviceToken>` | `{expiresAt,serverTime,batterySaver}` with an empty saver object until the first report |
 | `GET /health` | none | `{ok:true}` |
 
 `viewId` is per viewer instance; it is not a device ID. Push payloads contain

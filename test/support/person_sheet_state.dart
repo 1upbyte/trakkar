@@ -26,6 +26,22 @@ class PersonSheetState extends AppState {
     };
   }
 
+  void reportBattery(Map<String, dynamic> attributes) {
+    final previous = positions[1]!;
+    positions = {
+      1: TraccarPosition(
+        id: previous.id + 1,
+        deviceId: 1,
+        latitude: previous.latitude,
+        longitude: previous.longitude,
+        valid: true,
+        address: previous.address,
+        attributes: attributes,
+      ),
+    };
+    notifyListeners();
+  }
+
   @override
   void setAppForeground(bool visible) {}
 

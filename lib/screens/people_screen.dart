@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import '../app_state.dart';
 import '../models/traccar_device.dart';
 import '../models/traccar_position.dart';
+import '../widgets/battery_icon.dart';
 import '../widgets/location_label.dart';
 import '../widgets/location_freshness_dot.dart';
 import '../widgets/platform_controls.dart';
@@ -133,6 +134,7 @@ class _PersonTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final image = imageBytes;
+    final battery = context.read<AppState>().batteryFor(position, device);
     return ListTile(
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       leading: Stack(
@@ -149,6 +151,8 @@ class _PersonTile extends StatelessWidget {
                   )
                 : null,
           ),
+          if (battery.low)
+            Positioned(left: -12, top: -9, child: LowBatteryBadge(battery)),
           Positioned(
             right: -1,
             bottom: -1,

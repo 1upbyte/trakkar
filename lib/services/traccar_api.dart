@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:latlong2/latlong.dart';
 import 'package:web_socket_channel/io.dart';
 
+import '../models/battery_status.dart';
 import '../models/provisioning_config.dart';
 import '../models/named_place.dart';
 import '../models/traccar_device.dart';
@@ -107,6 +108,29 @@ class TraccarApi {
       'PUT',
       'devices/${device.id}',
       device.updatePayload(displayName: name),
+    );
+    return TraccarDevice.fromJson(_decodeObject(response));
+  }
+
+  Future<TraccarDevice?> updateBatterySaver(
+    TraccarDevice device,
+    bool enabled,
+  ) async {
+    // Device PUT replaces all attributes. Read the current profile before
+    // changing the flag so an old local copy won't undo a name or image edit.
+    final current = await findDevice(device.uniqueId);
+    if (current == null ||
+        current.id != device.id ||
+        current.uniqueId != device.uniqueId) {
+      return null;
+    }
+    if (BatteryStatus.deviceSaver(current) == enabled) return current;
+    final attributes = current.attributes;
+    attributes[BatteryStatus.saverAttribute] = enabled;
+    final response = await _sendJson(
+      'PUT',
+      'devices/${current.id}',
+      current.updateAttributesPayload(attributes),
     );
     return TraccarDevice.fromJson(_decodeObject(response));
   }

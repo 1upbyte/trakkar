@@ -26,6 +26,7 @@ object LiveTrackingBridge {
                 }
                 "setEnabled" -> {
                     val enabled = (call.arguments as? Map<*, *>)?.get("enabled") == true
+                    LiveTrackingController.setReportingEnabled(context, enabled)
                     if (enabled) {
                         LiveTrackingController.reconcile(context)
                         result.success(null)

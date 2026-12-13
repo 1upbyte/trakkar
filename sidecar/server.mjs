@@ -15,6 +15,14 @@ export function createSidecar({managerUrl,database = ':memory:',push = new PushS
     pushToken TEXT NOT NULL, accessHash TEXT UNIQUE NOT NULL, lastPush INTEGER NOT NULL DEFAULT 0)`);
   db.exec(`CREATE TABLE IF NOT EXISTS device_claims (
     deviceId INTEGER PRIMARY KEY, userId INTEGER NOT NULL, installationHash TEXT NOT NULL)`);
+  db.exec(`CREATE TABLE IF NOT EXISTS battery_saver (
+    deviceId INTEGER PRIMARY KEY REFERENCES registrations(deviceId) ON DELETE CASCADE,
+    enabled INTEGER NOT NULL, observedAt INTEGER NOT NULL)`);
+  const readSaver=db.prepare('SELECT enabled,observedAt FROM battery_saver WHERE deviceId=?');
+  function saverFor(deviceId) {
+    const row=readSaver.get(deviceId);
+    return row ? {enabled:Boolean(row.enabled),observedAt:row.observedAt} : null;
+  }
   db.exec(`CREATE TABLE IF NOT EXISTS ios_push_history (
     deviceId INTEGER NOT NULL, sentAt INTEGER NOT NULL)`);
   db.exec(`CREATE INDEX IF NOT EXISTS ios_push_history_device_sent ON ios_push_history(deviceId, sentAt)`);
@@ -129,15 +137,28 @@ export function createSidecar({managerUrl,database = ':memory:',push = new PushS
     try {
       const path=new URL(request.url,'http://localhost').pathname;
       if (request.method==='GET' && path==='/health') {response.end('{"ok":true}');return;}
-      if (path==='/v1/device-session' && request.method==='GET') {
+      const reportingSaver=path==='/v1/battery-saver' && request.method==='PUT';
+      if (reportingSaver || (path==='/v1/device-session' && request.method==='GET')) {
         const token=request.headers.authorization?.replace(/^Bearer /,'');
         if (!token) throw fail(401);
+        const report=reportingSaver ? await body(request) : null;
         const device=db.prepare('SELECT * FROM registrations WHERE accessHash=?').get(hash(token));
         if (!device) throw fail(401);
+        if (report) {
+          if (typeof report.enabled!=='boolean' || !Number.isSafeInteger(report.observedAt) ||
+              report.observedAt<=0) throw fail(400);
+          // Runner and the iOS extension may report concurrently. Use the
+          // phone's observation time, which also timestamps its position fixes.
+          db.prepare(`INSERT INTO battery_saver(deviceId,enabled,observedAt) VALUES(?,?,?)
+            ON CONFLICT(deviceId) DO UPDATE SET enabled=excluded.enabled,observedAt=excluded.observedAt
+            WHERE excluded.observedAt>=battery_saver.observedAt`)
+            .run(device.deviceId,Number(report.enabled),report.observedAt);
+          response.end('{}');return;
+        }
         const until=leases.until(device.deviceId);
         diagnostic('device_session_checked', {deviceId: device.deviceId, active: until>now(), expiresAt: until});
         if (until>now()) activeKicks.set(device.deviceId,until);
-        response.end(JSON.stringify({expiresAt:until,serverTime:now()}));return;
+        response.end(JSON.stringify({expiresAt:until,serverTime:now(),batterySaver:saverFor(device.deviceId) ?? {}}));return;
       }
       const {user,devices}=await authenticate(request);
       if (path==='/v1/devices/claim' && request.method==='POST') {
@@ -190,7 +211,12 @@ export function createSidecar({managerUrl,database = ':memory:',push = new PushS
         leases.renew(user.id,match[1],ids);
         // Coalesced kicks also retry failed pushes on later renewals.
         for (const id of ids) void send(id);
-        response.end(JSON.stringify({expiresAt:now()+30000}));return;
+        const batterySavers={};
+        for (const id of ids) {
+          const status=saverFor(id);
+          if (status) batterySavers[id]=status;
+        }
+        response.end(JSON.stringify({expiresAt:now()+30000,batterySavers}));return;
       }
       throw fail(404);
     } catch (error) {

@@ -1,11 +1,63 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:provider/provider.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
+import 'package:trakkar/app_state.dart';
+import 'package:trakkar/widgets/battery_icon.dart';
 
 import '../support/person_sheet_scenarios.dart';
+import '../support/person_sheet_state.dart';
 
 void main() {
+  testWidgets('map badge and open card follow live battery changes', (
+    tester,
+  ) async {
+    SharedPreferencesAsyncPlatform.instance =
+        InMemorySharedPreferencesAsync.empty();
+    await launchPersonMap(tester);
+    final state =
+        tester.element(find.text('A').first).read<AppState>()
+            as PersonSheetState;
+    expect(find.byType(LowBatteryBadge), findsNothing);
+    state.reportBattery({
+      'batteryLevel': 10,
+      'batterySaver': true,
+      'charge': true,
+    });
+    await tester.pump();
+    expect(find.byType(LowBatteryBadge), findsOneWidget);
+    expect(find.byIcon(Icons.add_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.bolt), findsOneWidget);
+
+    await tester.tap(find.text('A').first);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('10%'), findsOneWidget);
+    expect(
+      find.text(
+        'Alex has battery saver enabled, so tracking accuracy / frequency may be reduced.',
+      ),
+      findsOneWidget,
+    );
+    expect(find.byIcon(Icons.add_rounded), findsNWidgets(2));
+    expect(find.byIcon(Icons.bolt), findsNWidgets(2));
+
+    state.reportBattery({'batteryLevel': 21, 'charge': true});
+    await tester.pump();
+    expect(find.byType(LowBatteryBadge), findsNothing);
+    expect(find.text('21%'), findsOneWidget);
+    expect(find.byIcon(Icons.bolt), findsOneWidget);
+    expect(find.byIcon(Icons.add_rounded), findsNothing);
+    expect(find.textContaining('battery saver enabled'), findsNothing);
+
+    state.reportBattery({});
+    await tester.pump();
+    expect(find.text('Battery unknown'), findsOneWidget);
+    expect(find.byType(BatteryIcon), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   for (final size in [const Size(393, 852), const Size(375, 667)]) {
     testWidgets(
       'person pane opens without clipping at $size',

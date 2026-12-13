@@ -8,8 +8,10 @@ import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 import com.oneupbyte.trakkar.live.LiveTrackingBridge
+import com.oneupbyte.trakkar.live.LiveTrackingController
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.StandardMethodCodec
 
@@ -18,6 +20,18 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         LiveTrackingBridge.install(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
+        EventChannel(messenger, "com.oneupbyte.trakkar/battery-saver")
+            .setStreamHandler(object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink) {
+                    val power = getSystemService(POWER_SERVICE) as PowerManager
+                    LiveTrackingController.onBatterySaver = { events.success(it) }
+                    events.success(power.isPowerSaveMode)
+                }
+
+                override fun onCancel(arguments: Any?) {
+                    LiveTrackingController.onBatterySaver = null
+                }
+            })
         MethodChannel(
             messenger,
             "com.oneupbyte.trakkar/diagnostics",
@@ -55,6 +69,11 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        LiveTrackingController.onBatterySaver = null
+        super.cleanUpFlutterEngine(flutterEngine)
     }
 
     private fun trackingHealth(): Map<String, Boolean> {

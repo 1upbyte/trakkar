@@ -11,18 +11,18 @@ import 'package:latlong2/latlong.dart';
 import 'package:provider/provider.dart';
 
 import '../app_state.dart';
+import '../models/battery_status.dart';
 import '../models/named_place.dart';
 import '../models/traccar_device.dart';
 import '../models/traccar_position.dart';
 import '../services/building_lookup.dart';
-import '../services/named_place_store.dart';
 import '../widgets/apple_satellite_layer.dart';
+import '../widgets/battery_icon.dart';
 import '../widgets/building_highlights.dart';
 import '../widgets/location_label.dart';
 import '../widgets/location_freshness_dot.dart';
 import '../widgets/platform_controls.dart';
 import '../widgets/liquid_glass.dart';
-import 'places_screen.dart';
 
 const _streetStyleUri = 'https://tiles.openfreemap.org/styles/positron';
 const _darkStreetStyleUri = 'https://tiles.openfreemap.org/styles/dark';
@@ -498,20 +498,12 @@ class _MapScreenState extends State<MapScreen> with TickerProviderStateMixin {
   }
 
   void _handleMapTap(LatLng point) {
-    if (_drawingPlace) {
-      if (_autoBuilding) {
-        _selectBuilding(point);
-      } else {
-        setState(() => _draftBoundary.add(point));
-      }
-      return;
+    if (!_drawingPlace) return;
+    if (_autoBuilding) {
+      _selectBuilding(point);
+    } else {
+      setState(() => _draftBoundary.add(point));
     }
-    final place = NamedPlaceStore.nearest(
-      context.read<AppState>().namedPlaces,
-      point.latitude,
-      point.longitude,
-    );
-    if (place != null) _showPlaceSheet(place);
   }
 
   void _scheduleBuildings() {
@@ -602,19 +594,6 @@ class _MapScreenState extends State<MapScreen> with TickerProviderStateMixin {
       }
       _updateBuildingBoundary();
     });
-  }
-
-  void _showPlaceSheet(NamedPlace place) {
-    _personSheetController?.close();
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      showDragHandle: true,
-      builder: (context) => SizedBox(
-        height: MediaQuery.sizeOf(context).height * 0.5,
-        child: PlacesScreen(selectedPlaceId: place.id),
-      ),
-    );
   }
 
   void _showPersonSheet(
@@ -885,8 +864,7 @@ class _MapScreenState extends State<MapScreen> with TickerProviderStateMixin {
                           width: 160,
                           height: 44,
                           rotate: true,
-                          child: GestureDetector(
-                            onTap: () => _showPlaceSheet(place),
+                          child: IgnorePointer(
                             child: Center(
                               child: Text(
                                 place.name,
@@ -952,6 +930,7 @@ class _MapScreenState extends State<MapScreen> with TickerProviderStateMixin {
                                         ),
                                   child: _AvatarMarker(
                                     name: device?.name ?? 'Unknown',
+                                    battery: state.batteryFor(position, device),
                                     driving: state.isDriving(position),
                                     position: position,
                                     imageBytes: device == null
@@ -1189,12 +1168,14 @@ class _MapScreenState extends State<MapScreen> with TickerProviderStateMixin {
 class _AvatarMarker extends StatelessWidget {
   const _AvatarMarker({
     required this.name,
+    required this.battery,
     required this.driving,
     required this.position,
     required this.imageBytes,
   });
 
   final String name;
+  final BatteryStatus battery;
   final bool driving;
   final TraccarPosition position;
   final Uint8List? imageBytes;
@@ -1245,6 +1226,8 @@ class _AvatarMarker extends StatelessWidget {
                 : null,
           ),
         ),
+        if (battery.low)
+          Positioned(right: 84, top: 6, child: LowBatteryBadge(battery)),
         if (showMotion)
           Positioned(
             left: 86,
@@ -1478,6 +1461,11 @@ class _PersonSheet extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final state = context.watch<AppState>();
+    final currentDevice = state.devices.firstWhere(
+      (item) => item.id == device.id,
+      orElse: () => device,
+    );
     return _PersonSheetSurface(
       identifier: 'person-pane',
       bottomInset: bottomInset,
@@ -1509,10 +1497,18 @@ class _PersonSheet extends StatelessWidget {
         padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
         children: [
           Text(
-            device.name,
+            currentDevice.name,
             textAlign: TextAlign.center,
             style: Theme.of(context).textTheme.headlineMedium?.copyWith(
               fontWeight: isIOS(context) ? FontWeight.w700 : FontWeight.w800,
+            ),
+          ),
+          const SizedBox(height: 8),
+          BatteryDetails(
+            name: currentDevice.name,
+            battery: state.batteryFor(
+              state.positions[device.id] ?? position,
+              currentDevice,
             ),
           ),
           const SizedBox(height: 8),
